@@ -582,8 +582,6 @@ void swiftmmkv_store_release_memory(swiftmmkv_store *_Nonnull store);
 /// memory-mapped file by itself, even if the process crashes, so this only matters when the
 /// device may lose power.
 void swiftmmkv_store_sync(swiftmmkv_store *_Nonnull store);
-/// Re-encrypts the store with `encryption` and `key`, or decrypts it with
-/// `SWIFTMMKV_ENCRYPTION_NONE`.
 /// Whether the store's file records when each key expires, which it does from the first write
 /// that expires until `swiftmmkv_store_disable_expiry`. A suspended store answers false.
 bool swiftmmkv_store_is_expiry_enabled(swiftmmkv_store *_Nonnull store);
@@ -593,6 +591,8 @@ bool swiftmmkv_store_is_expiry_enabled(swiftmmkv_store *_Nonnull store);
 /// Keys that have expired are dropped, and every other key is kept until it is removed,
 /// whatever expiry it was written with. The next write that expires switches the file back.
 swiftmmkv_status swiftmmkv_store_disable_expiry(swiftmmkv_store *_Nonnull store);
+/// Re-encrypts the store with `encryption` and `key`, or decrypts it with
+/// `SWIFTMMKV_ENCRYPTION_NONE`.
 swiftmmkv_status swiftmmkv_store_rekey(
   swiftmmkv_store *_Nonnull store, swiftmmkv_encryption encryption,
   const void *_Nullable key, size_t key_count);
