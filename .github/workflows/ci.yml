@@ -27,14 +27,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The MMKV core computes its checksums with the system zlib.
-      - name: Install zlib
+      # The MMKV core computes its checksums with the system zlib, and readelf is in binutils.
+      - name: Install zlib and binutils
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends zlib1g-dev
+          apt-get install -y --no-install-recommends zlib1g-dev binutils
 
       - name: Test
         run: swift test ${{ matrix.traits }}
+
+      # glibc 2.41 and later refuse to load a shared library that asks for an executable stack,
+      # which one object without a .note.GNU-stack section is enough to make it do.
+      - name: Check the shared library does not ask for an executable stack
+        run: |
+          swift build ${{ matrix.traits }} --product SwiftMMKVCDynamic
+          library=$(swift build ${{ matrix.traits }} --show-bin-path)/libSwiftMMKVCDynamic.so
+          stack=$(readelf --program-headers --wide "$library" | grep GNU_STACK)
+          echo "$stack"
+          if echo "$stack" | grep -q 'RWE'; then
+            echo "The shared library asks for an executable stack." >&2
+            exit 1
+          fi
 
       # A symbol the core defines under its upstream name would collide with the copy of MMKV
       # that react-native-mmkv links into the same app.
