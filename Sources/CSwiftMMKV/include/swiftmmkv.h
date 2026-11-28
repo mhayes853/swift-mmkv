@@ -213,6 +213,13 @@ void swiftmmkv_configuration_set_id(
   swiftmmkv_configuration *_Nonnull configuration, const char *_Nonnull id);
 void swiftmmkv_configuration_set_directory(
   swiftmmkv_configuration *_Nonnull configuration, const char *_Nonnull directory);
+/// Copies the path of the configuration's directory and a terminator into `buffer`, as
+/// "Buffers" describes, which is how to learn the directory that
+/// `swiftmmkv_configuration_create_temporary` made. `out_length` receives the path's length in
+/// bytes without its terminator, so the path was copied if the length is less than `capacity`.
+void swiftmmkv_configuration_directory(
+  const swiftmmkv_configuration *_Nonnull configuration, char *_Nullable buffer,
+  size_t capacity, size_t *_Nonnull out_length);
 void swiftmmkv_configuration_set_mode(
   swiftmmkv_configuration *_Nonnull configuration, swiftmmkv_mode mode);
 /// Sets whether writes are rejected.
