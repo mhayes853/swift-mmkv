@@ -766,6 +766,16 @@ public func swiftmmkv_store_with_exclusive_lock(
   store.store.withExclusiveLock { _ in body(context, store) }
 }
 
+@c @implementation
+public func swiftmmkv_store_lock_exclusive(_ store: OpaquePointer) {
+  store.store.lockExclusive()
+}
+
+@c @implementation
+public func swiftmmkv_store_unlock_exclusive(_ store: OpaquePointer) {
+  store.store.unlockExclusive()
+}
+
 // MARK: - Callbacks
 
 /// The context pointer of a C callback, which is released when the last closure that calls

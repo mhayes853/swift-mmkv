@@ -426,6 +426,24 @@ void swiftmmkv_store_with_exclusive_lock(
   swiftmmkv_store *_Nonnull store, void *_Nullable context,
   swiftmmkv_locked_callback _Nonnull body);
 
+/// Takes exclusive access to the store, as `swiftmmkv_store_with_exclusive_lock` does for the
+/// length of its body, and keeps it until `swiftmmkv_store_unlock_exclusive` is called on the
+/// same thread. For a language whose scopes are not functions, such as a `with` block or a
+/// guard that unlocks when it is dropped. Prefer `swiftmmkv_store_with_exclusive_lock`
+/// otherwise, which cannot be left unbalanced.
+///
+/// The lock is recursive, so a thread that holds it may take it again, and gives it up once
+/// for each time it took it. While the store is suspended, and once it is closed, this takes
+/// nothing, and every operation that follows is turned away.
+void swiftmmkv_store_lock_exclusive(swiftmmkv_store *_Nonnull store);
+/// Gives up the exclusive access the calling thread last took with
+/// `swiftmmkv_store_lock_exclusive`. Listeners are told about the keys that were changed in
+/// between once the thread has given up all it took, each key once.
+///
+/// This does nothing on a thread that holds no exclusive access, which is how it balances a
+/// `swiftmmkv_store_lock_exclusive` that took nothing.
+void swiftmmkv_store_unlock_exclusive(swiftmmkv_store *_Nonnull store);
+
 // MARK: - Changes
 
 /// What one operation changed in a store. An operation is one call, such as
@@ -511,7 +529,8 @@ void swiftmmkv_store_check_for_external_changes(swiftmmkv_store *_Nonnull store)
 
 bool swiftmmkv_store_is_suspended(swiftmmkv_store *_Nonnull store);
 /// Turns new operations away, waits for those under way, and returns once nothing holds the
-/// store's file lock. Do not call this from inside `swiftmmkv_store_with_exclusive_lock`.
+/// store's file lock. Do not call this from inside `swiftmmkv_store_with_exclusive_lock`, or
+/// while the thread holds `swiftmmkv_store_lock_exclusive`.
 void swiftmmkv_store_suspend(swiftmmkv_store *_Nonnull store);
 /// Lets the store take its file lock again, and tells listeners of an external change.
 void swiftmmkv_store_resume(swiftmmkv_store *_Nonnull store);
@@ -535,7 +554,8 @@ bool swiftmmkv_store_is_closed(swiftmmkv_store *_Nonnull store);
 /// now reads as missing, and are told nothing after that, so each listener's context is
 /// released then. Their subscriptions are still released with `swiftmmkv_subscription_cancel`.
 ///
-/// Do not call this from inside `swiftmmkv_store_with_exclusive_lock`.
+/// Do not call this from inside `swiftmmkv_store_with_exclusive_lock`, or while the thread
+/// holds `swiftmmkv_store_lock_exclusive`.
 void swiftmmkv_store_close(swiftmmkv_store *_Nonnull store);
 
 // MARK: - Maintenance
