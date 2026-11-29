@@ -38,13 +38,7 @@ import Testing
     #expect(swiftmmkv_store_count(store) == 1)
   }
 
-  /// The first `length` bytes of `buffer`, which must be followed by a terminator.
-  private func string(_ buffer: [CChar], _ length: Int) -> String? {
-    guard length < buffer.count, buffer[length] == 0 else { return nil }
-    return String(decoding: buffer[..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self)
-  }
-
-  @Test func `A Configuration's Directory Is Copied Into A Buffer It Fits`() {
+  @Test func `A Configuration's Directory Is Copied With Its Terminator Into A Buffer It Fits`() {
     let configuration = swiftmmkv_configuration_create(
       "/stores/first",
       SWIFTMMKV_MODE_SINGLE_PROCESS
@@ -55,20 +49,20 @@ import Testing
     swiftmmkv_configuration_directory(configuration, nil, 64, &length)
     #expect(length == "/stores/first".utf8.count)
 
-    // A buffer the path fits without its terminator is left as it was.
-    var exact = [CChar](repeating: 0x55, count: length)
-    swiftmmkv_configuration_directory(configuration, &exact, exact.count, &length)
-    #expect(length == exact.count)
-    #expect(exact.allSatisfy { $0 == 0x55 })
+    // The path fits without its terminator, so nothing is copied.
+    var tooSmall = [CChar](repeating: 7, count: length)
+    swiftmmkv_configuration_directory(configuration, &tooSmall, tooSmall.count, &length)
+    #expect(length == tooSmall.count)
+    #expect(tooSmall == [CChar](repeating: 7, count: length))
 
-    var buffer = [CChar](repeating: 0x55, count: length + 2)
-    swiftmmkv_configuration_directory(configuration, &buffer, buffer.count, &length)
-    #expect(string(buffer, length) == "/stores/first")
-    #expect(buffer[length + 1] == 0x55)
+    var roomy = [CChar](repeating: 7, count: length + 2)
+    swiftmmkv_configuration_directory(configuration, &roomy, roomy.count, &length)
+    #expect(roomy == Array("/stores/first".utf8CString) + [7])
 
     swiftmmkv_configuration_set_directory(configuration, "/stores/second")
-    swiftmmkv_configuration_directory(configuration, &buffer, buffer.count, &length)
-    #expect(string(buffer, length) == "/stores/second")
+    swiftmmkv_configuration_directory(configuration, &roomy, roomy.count, &length)
+    #expect(length == "/stores/second".utf8.count)
+    #expect(roomy == Array("/stores/second".utf8CString))
   }
 
   @Test func `A Temporary Configuration Tells Which Directory It Made`() throws {
@@ -76,9 +70,10 @@ import Testing
     defer { swiftmmkv_configuration_destroy(configuration) }
     var length = 0
     swiftmmkv_configuration_directory(configuration, nil, 0, &length)
-    var buffer = [CChar](repeating: 0, count: length + 1)
+    var buffer = [CChar](repeating: 7, count: length + 1)
     swiftmmkv_configuration_directory(configuration, &buffer, buffer.count, &length)
-    let directory = try #require(string(buffer, length))
+    #expect(buffer.last == 0)
+    let directory = String(decoding: buffer.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self)
     #expect(!directory.isEmpty)
     #expect(swiftmmkv_directory_contains_store(directory, "mmkv.default") == false)
 
