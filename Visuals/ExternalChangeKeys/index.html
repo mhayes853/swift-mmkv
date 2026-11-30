@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>SwiftMMKV · Which keys another process changed</title>
+<style>
+:root{
+  --bg:#0a0d13; --bg2:#0e131c; --panel:#121925; --panel2:#182133; --line:#232f45; --line2:#31415f;
+  --text:#e8edf5; --muted:#9aa5ba; --dim:#606c84;
+  /* Roles in the charts */
+  --writer:#b98cff;    /* another process */
+  --mmkv:#7d8aa3;      /* what MMKV already does */
+  --find:#34d6c3;      /* new: finding the keys */
+  --ask:#ffb454;       /* a decision */
+  --whole:#ff6b7d;     /* falling back to a whole-store change */
+  --deliver:#56c8ff;   /* delivering batches */
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, "JetBrains Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-behavior:smooth}
+body{margin:0;color:var(--text);font:15px/1.55 var(--sans);
+  background:radial-gradient(1100px 520px at 75% -8%, #172342 0%, rgba(23,35,66,0) 62%), var(--bg);}
+code{font-family:var(--mono);font-size:.9em;color:#e3e9f5;background:#19233a;border:1px solid #26334d;padding:0 .28em;border-radius:4px;overflow-wrap:anywhere}
+a{color:var(--deliver)}
+.hero{max-width:1140px;margin:0 auto;padding:44px 16px 18px}
+.eyebrow{font:600 12px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ask)}
+h1{font-size:clamp(27px,4.4vw,42px);line-height:1.08;margin:.45em 0 .35em;letter-spacing:-.02em}
+.hero p{color:var(--muted);max-width:820px;font-size:16px;margin:.2em 0 .6em}
+.facts{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.fact{font:12px/1.35 var(--mono);padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:rgba(18,25,37,.8);color:var(--muted)}
+.fact b{color:var(--text);font-weight:600}
+nav.top{position:sticky;top:0;z-index:30;background:rgba(10,13,19,.84);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+nav.top .in{max-width:1140px;margin:0 auto;display:flex;gap:2px;overflow-x:auto;padding:8px 12px;scrollbar-width:none}
+nav.top .in::-webkit-scrollbar{display:none}
+nav.top a{flex:none;color:var(--muted);text-decoration:none;font-size:13px;padding:7px 8px;border-radius:8px;white-space:nowrap}
+nav.top a:hover{color:var(--text);background:var(--panel)}
+nav.top a .n{font-family:var(--mono);color:var(--dim);margin-right:6px;font-size:12px}
+main{max-width:1140px;margin:0 auto;padding:0 16px 70px}
+section.scene{margin-top:46px;scroll-margin-top:58px}
+.sh{display:flex;align-items:baseline;gap:12px;padding:0 4px}
+.sh .num{font:600 13px var(--mono);color:var(--dim)}
+h2{font-size:clamp(20px,2.7vw,27px);margin:0;letter-spacing:-.01em;line-height:1.2}
+.lede{color:var(--muted);max-width:860px;margin:.45em 4px 14px}
+.card{background:linear-gradient(180deg,var(--panel),var(--bg2));border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 20px 50px -30px rgba(0,0,0,.8)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font:12px var(--mono);color:var(--muted);margin-bottom:14px}
+.legend span{white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;flex:none;border:1.5px solid var(--c);background:color-mix(in srgb,var(--c) 18%,transparent)}
+.sw.dia{transform:rotate(45deg) scale(.82);border-radius:2px}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.scroll svg{display:block;width:100%;min-width:780px;height:auto}
+.hint{display:none;font:12px var(--mono);color:var(--dim);margin-top:8px}
+@media (max-width:820px){.hint{display:block}}
+
+/* Chart marks */
+svg text{fill:var(--text);font-family:var(--sans)}
+svg .t{font-size:14.5px;font-weight:650;text-anchor:middle}
+svg .s{font-size:12.5px;fill:var(--muted);text-anchor:middle}
+svg .m{font-family:var(--mono);font-size:12px;text-anchor:middle}
+svg .lab{font-size:12px;fill:var(--muted)}
+svg .lab.m{fill:var(--text)}
+svg .dimt{font-size:11.5px;fill:var(--dim)}
+svg .band{font:600 11px var(--mono);letter-spacing:.13em;fill:var(--dim)}
+svg .note{font-size:12.5px;fill:var(--muted);font-style:italic;text-anchor:middle}
+svg .edge{fill:none;stroke:#6b7891;stroke-width:1.6}
+svg .edge.no{stroke:var(--whole);stroke-dasharray:5 4}
+svg .edge.out{stroke:var(--deliver)}
+svg .edge.loop{stroke:var(--find)}
+svg .divider{stroke:var(--line2);stroke-width:1.2;stroke-dasharray:3 6}
+svg .n{stroke-width:1.6}
+svg .writer{stroke:var(--writer);fill:#1c1630}
+svg .mmkv{stroke:var(--mmkv);fill:#151c29}
+svg .find{stroke:var(--find);fill:#0f2423}
+svg .ask{stroke:var(--ask);fill:#231b10}
+svg .whole{stroke:var(--whole);fill:#26131a}
+svg .deliver{stroke:var(--deliver);fill:#0f1e2b}
+svg .none{stroke:var(--line2);fill:var(--bg2)}
+svg .junction{fill:#6b7891}
+
+/* Table */
+.tablewrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:10px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:12.5px;font-family:var(--mono);white-space:nowrap}
+td:first-child{min-width:220px}
+td.out code{white-space:nowrap}
+td .why{display:block;color:var(--dim);font-size:12.5px;margin-top:2px}
+.tag{display:inline-block;font:11px var(--mono);padding:1px 6px;border-radius:5px;margin-right:6px;vertical-align:1px}
+.tag.ap{color:var(--find);border:1px solid color-mix(in srgb,var(--find) 50%,transparent)}
+.tag.rw{color:var(--ask);border:1px solid color-mix(in srgb,var(--ask) 50%,transparent)}
+.tag.wh{color:var(--whole);border:1px solid color-mix(in srgb,var(--whole) 50%,transparent)}
+.points{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin-top:14px}
+.point{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:rgba(10,13,19,.35);font-size:14px;color:var(--muted)}
+.point b{display:block;color:var(--text);margin-bottom:3px}
+footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-size:13px}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="eyebrow">SwiftMMKV · External changes</div>
+  <h1>How a store tells which keys another process changed</h1>
+  <p>Nothing about the change travels between the processes. The writer, which may run either core, writes the store as MMKV always has. The store that notices the change works out the keys itself, from what the file now holds. If the other process appended records, it reads those records' keys. If the other process rewrote the file, it compares every value with a hash of the value it saw before.</p>
+  <div class="facts">
+    <span class="fact">extra data in the files <b>none</b></span>
+    <span class="fact">writers <b>either core</b></span>
+    <span class="fact">readers that report keys <b>Swift engine only</b></span>
+    <span class="fact">memory while listening <b>one String + UInt64 per key</b></span>
+  </div>
+</header>
+<nav class="top" aria-label="Sections"><div class="in">
+  <a href="#flow"><span class="n">01</span>Finding the keys</a>
+  <a href="#hashes"><span class="n">02</span>Keeping the hashes</a>
+  <a href="#cases"><span class="n">03</span>What a listener sees</a>
+</div></nav>
+<main>
+
+<section class="scene" id="flow">
+  <div class="sh"><span class="num">01</span><h2>From another process's write to a listener</h2></div>
+  <p class="lede">At the start of each operation, a multi-process store reads the <code>.crc</code> meta file and compares it with what it last loaded. MMKV already does this to decide whether to reload. The new work is the teal steps, which only run while something is subscribed to the store. <code>StoreInstance+Loading.swift</code> (<code>checkLoadData</code>) and <code>StoreInstance+ChangeTracking.swift</code> hold the code.</p>
+  <div class="card">
+    <div class="legend">
+      <span><i class="sw" style="--c:var(--writer)"></i>another process</span>
+      <span><i class="sw" style="--c:var(--mmkv)"></i>what MMKV already does</span>
+      <span><i class="sw" style="--c:var(--find)"></i>new: finding the keys</span>
+      <span><i class="sw dia" style="--c:var(--ask)"></i>decision</span>
+      <span><i class="sw" style="--c:var(--whole)"></i>can't tell which keys</span>
+      <span><i class="sw" style="--c:var(--deliver)"></i>delivery</span>
+    </div>
+    <div class="scroll">
+    <svg viewBox="0 0 1080 1190" role="img" aria-labelledby="flow-title flow-desc">
+      <title id="flow-title">Flow from another process's write to a listener's batch</title>
+      <desc id="flow-desc">Another process writes the data file and the meta file, and nothing else. On its next operation, this process compares the meta file with what it loaded. If the sequence is the same but the CRC or size changed, the other process appended: a partial load reads the new bytes, and if the hashes are built, the keys of the new records are read and reported. If the sequence changed, the other process rewrote the file: a full reload reads everything, and if the hashes are built, every value's hash is compared with the old one and the keys that differ are reported. If the new bytes fail their CRC, the append is treated as a rewrite. Without hashes, the change is reported as a whole-store change. The batches wait, merged, until listeners are called when the operation ends.</desc>
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#6b7891"/></marker>
+        <marker id="ah-no" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff6b7d"/></marker>
+        <marker id="ah-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#56c8ff"/></marker>
+      </defs>
+
+      <!-- Another process -->
+      <text class="band" x="14" y="24">ANOTHER PROCESS · EITHER CORE</text>
+      <rect class="n writer" x="380" y="34" width="320" height="62" rx="10"/>
+      <text class="t" x="540" y="60">Writes the store</text>
+      <text class="m" x="540" y="81" style="fill:var(--muted)">set · remove · trim · removeAll</text>
+
+      <path class="edge" d="M540 96 V114 H350 V134" marker-end="url(#ah)"/>
+      <path class="edge" d="M540 114 H730 V134" marker-end="url(#ah)"/>
+
+      <rect class="n mmkv" x="200" y="136" width="300" height="62" rx="10"/>
+      <text class="t" x="350" y="161">Data file</text>
+      <text class="s" x="350" y="182">records appended, or the whole file rewritten</text>
+      <rect class="n mmkv" x="580" y="136" width="300" height="62" rx="10"/>
+      <text class="t" x="730" y="161">.crc meta file</text>
+      <text class="s" x="730" y="182">sequence · CRC · actualSize</text>
+      <text class="note" x="540" y="222">Nothing else is written: no list of keys, no extra file.</text>
+
+      <line class="divider" x1="0" y1="240" x2="1080" y2="240"/>
+      <text class="band" x="14" y="266">THIS PROCESS · SWIFT ENGINE · SOMETHING SUBSCRIBED</text>
+
+      <!-- Trigger and the meta check -->
+      <rect class="n mmkv" x="380" y="280" width="320" height="56" rx="10"/>
+      <text class="t" x="540" y="303">Next read or write</text>
+      <text class="m" x="540" y="323" style="fill:var(--muted)">or checkForExternalChanges()</text>
+      <path class="edge" d="M540 336 V354" marker-end="url(#ah)"/>
+
+      <polygon class="n ask" points="540,356 700,404 540,452 380,404"/>
+      <text class="t" x="540" y="399" style="font-size:13.5px">Compare the meta file</text>
+      <text class="t" x="540" y="417" style="font-size:13.5px">with what was loaded</text>
+
+      <path class="edge" d="M380 404 H230 V466" marker-end="url(#ah)"/>
+      <text class="lab" x="305" y="396" text-anchor="middle">CRC or size changed</text>
+      <text class="dimt" x="305" y="422" text-anchor="middle">it appended</text>
+
+      <path class="edge" d="M700 404 H850 V466" marker-end="url(#ah)"/>
+      <text class="lab" x="775" y="396" text-anchor="middle">new sequence</text>
+      <text class="dimt" x="775" y="422" text-anchor="middle">it rewrote the file</text>
+
+      <path class="edge" d="M540 452 V486" marker-end="url(#ah)"/>
+      <rect class="n none" x="430" y="488" width="220" height="40" rx="20"/>
+      <text class="s" x="540" y="513" style="fill:var(--text)">unchanged: nothing to do</text>
+
+      <!-- Append column -->
+      <rect class="n mmkv" x="90" y="468" width="280" height="64" rx="10"/>
+      <text class="t" x="230" y="493">Partial load</text>
+      <text class="s" x="230" y="514">reads only the new bytes, checks their CRC</text>
+      <path class="edge" d="M230 532 V554" marker-end="url(#ah)"/>
+
+      <polygon class="n ask" points="230,556 335,600 230,644 125,600"/>
+      <text class="t" x="230" y="596" style="font-size:13px">New bytes</text>
+      <text class="t" x="230" y="613" style="font-size:13px">match the CRC?</text>
+
+      <path class="edge" d="M335 600 H846"/>
+      <circle class="junction" cx="850" cy="600" r="4.5"/>
+      <text class="lab" x="560" y="590" text-anchor="middle">no: everything is loaded again</text>
+
+      <path class="edge" d="M230 644 V674" marker-end="url(#ah)"/>
+      <text class="dimt" x="242" y="664">yes</text>
+
+      <polygon class="n ask" points="230,676 335,720 230,764 125,720"/>
+      <text class="t" x="230" y="716" style="font-size:13px">Hashes</text>
+      <text class="t" x="230" y="733" style="font-size:13px">built?</text>
+
+      <path class="edge" d="M230 764 V794" marker-end="url(#ah)"/>
+      <text class="dimt" x="242" y="784">yes</text>
+
+      <rect class="n find" x="90" y="796" width="280" height="96" rx="10"/>
+      <text class="t" x="230" y="821">Read the new records' keys</text>
+      <text class="s" x="230" y="842">from the old end to the new end,</text>
+      <text class="s" x="230" y="860">decrypting from that offset if encrypted,</text>
+      <text class="s" x="230" y="878">and update those keys' hashes</text>
+
+      <path class="edge out" d="M230 892 V978" marker-end="url(#ah-out)"/>
+      <text class="lab m" x="242" y="932">.externalKeys(keys)</text>
+      <text class="dimt" x="242" y="950">every key it wrote, in record order</text>
+
+      <!-- Rewrite column -->
+      <rect class="n mmkv" x="710" y="468" width="280" height="64" rx="10"/>
+      <text class="t" x="850" y="493">Full reload</text>
+      <text class="s" x="850" y="514">every record is read again</text>
+      <path class="edge" d="M850 532 V674" marker-end="url(#ah)"/>
+
+      <polygon class="n ask" points="850,676 955,720 850,764 745,720"/>
+      <text class="t" x="850" y="716" style="font-size:13px">Hashes</text>
+      <text class="t" x="850" y="733" style="font-size:13px">built?</text>
+
+      <path class="edge" d="M850 764 V794" marker-end="url(#ah)"/>
+      <text class="dimt" x="862" y="784">yes</text>
+
+      <rect class="n find" x="710" y="796" width="280" height="96" rx="10"/>
+      <text class="t" x="850" y="821">Compare every value's hash</text>
+      <text class="s" x="850" y="842">with the one from before the load: keys</text>
+      <text class="s" x="850" y="860">that differ or are new, in record order,</text>
+      <text class="s" x="850" y="878">then keys now gone, sorted</text>
+
+      <path class="edge out" d="M850 892 V978" marker-end="url(#ah-out)"/>
+      <text class="lab m" x="862" y="932">.externalKeys(keys)</text>
+      <text class="dimt" x="862" y="950">only keys whose value differs</text>
+
+      <!-- Falling back -->
+      <path class="edge no" d="M335 720 H540 V768" marker-end="url(#ah-no)"/>
+      <path class="edge no" d="M745 720 H540"/>
+      <text class="dimt" x="345" y="711">no</text>
+      <text class="dimt" x="735" y="711" text-anchor="end">no</text>
+
+      <rect class="n whole" x="400" y="770" width="280" height="84" rx="10"/>
+      <text class="t" x="540" y="795">Any key may have changed</text>
+      <text class="m" x="540" y="816">.wholeStore(.externalChange)</text>
+      <text class="s" x="540" y="837">also when the new records can't be read</text>
+      <path class="edge out" d="M540 854 V978" marker-end="url(#ah-out)"/>
+
+      <!-- Delivery -->
+      <rect class="n deliver" x="90" y="980" width="900" height="96" rx="12"/>
+      <text class="t" x="540" y="1006">Waiting batches, merged</text>
+      <text class="s" x="540" y="1028">external keys wait as one .externalKeys batch, each key once</text>
+      <text class="s" x="540" y="1047">a whole-store change makes the external keys waiting with it redundant</text>
+      <text class="s" x="540" y="1066">dropped: a batch that names no keys, or one nobody listens for</text>
+      <path class="edge out" d="M540 1076 V1102" marker-end="url(#ah-out)"/>
+
+      <rect class="n deliver" x="330" y="1104" width="420" height="64" rx="10"/>
+      <text class="t" x="540" y="1130">Listeners are called</text>
+      <text class="s" x="540" y="1151">when the operation that noticed the change ends</text>
+    </svg>
+    </div>
+    <div class="hint">Scroll sideways to see the whole chart.</div>
+  </div>
+</section>
+
+<section class="scene" id="hashes">
+  <div class="sh"><span class="num">02</span><h2>Keeping the hashes current</h2></div>
+  <p class="lede">The rewrite comparison needs to know what every value was before the other process rewrote the file. MMKV's index doesn't keep copies of keys; it reads them from the mapped file. So while something listens, the store keeps a table of each key's value hash: the stored value bytes, decrypted, including any expiry. The table is updated with every write this process makes. Both hashes in a comparison come from the same process, so it doesn't matter that <code>Hasher</code>'s seed differs between processes.</p>
+  <div class="card">
+    <div class="scroll">
+    <svg viewBox="0 0 1080 320" role="img" aria-labelledby="hash-title hash-desc">
+      <title id="hash-title">The life of the value hashes</title>
+      <desc id="hash-desc">A store starts with no hashes. The first subscription to a multi-process store turns tracking on. When an operation ends and the meta file still matches what was loaded, every value is hashed. The store's own writes update the hashes, and another process's changes update or replace them. When this process rewrites the file, or loads it from scratch, the hashes are dropped and built again when the operation ends. Closing the store or releasing its memory turns tracking off.</desc>
+      <defs>
+        <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#6b7891"/></marker>
+        <marker id="ah2-loop" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#34d6c3"/></marker>
+      </defs>
+
+      <rect class="n none" x="20" y="130" width="220" height="70" rx="12"/>
+      <text class="t" x="130" y="160">Not tracking</text>
+      <text class="s" x="130" y="181">no hashes are kept</text>
+
+      <rect class="n mmkv" x="420" y="130" width="220" height="70" rx="12"/>
+      <text class="t" x="530" y="160">Tracking</text>
+      <text class="s" x="530" y="181">no hashes yet</text>
+
+      <rect class="n find" x="840" y="130" width="220" height="70" rx="12"/>
+      <text class="t" x="950" y="160">Hashes current</text>
+      <text class="s" x="950" y="181">one per key</text>
+
+      <path class="edge" d="M240 150 H418" marker-end="url(#ah2)"/>
+      <text class="lab" x="330" y="124" text-anchor="middle">first subscription to a</text>
+      <text class="lab" x="330" y="140" text-anchor="middle">multi-process store</text>
+
+      <path class="edge" d="M640 150 H838" marker-end="url(#ah2)"/>
+      <text class="lab" x="740" y="108" text-anchor="middle">an operation ends, and the</text>
+      <text class="lab" x="740" y="124" text-anchor="middle">meta file still matches:</text>
+      <text class="lab" x="740" y="140" text-anchor="middle">hash every value</text>
+
+      <path class="edge" d="M840 182 H642" marker-end="url(#ah2)"/>
+      <text class="lab" x="740" y="202" text-anchor="middle">this process rewrites the file,</text>
+      <text class="lab" x="740" y="218" text-anchor="middle">or loads it from scratch</text>
+
+      <path class="edge loop" d="M905 130 C905 72, 995 72, 995 128" marker-end="url(#ah2-loop)"/>
+      <text class="lab" x="930" y="30" text-anchor="middle">its own write: that key's hash, updated</text>
+      <text class="dimt" x="930" y="46" text-anchor="middle">under the exclusive file lock, before encrypting</text>
+      <text class="lab" x="930" y="66" text-anchor="middle">another process's change: updated or replaced</text>
+
+      <path class="edge" d="M950 200 V278 H130 V202" marker-end="url(#ah2)"/>
+      <path class="edge" d="M530 200 V278"/>
+      <circle class="junction" cx="530" cy="278" r="4.5"/>
+      <text class="lab" x="330" y="270" text-anchor="middle">the store closes, or releases its memory</text>
+    </svg>
+    </div>
+    <div class="hint">Scroll sideways to see the whole chart.</div>
+    <div class="points">
+      <div class="point"><b>Built under the shared file lock</b>The hashes are built from the index, whose keys and values point into the mapped file. So the store takes the shared lock and checks that the meta file still describes what it loaded. If it doesn't, the operation that loads the change builds the hashes, and that change is reported as a whole-store change.</div>
+      <div class="point"><b>Only while listening</b>A store that nobody subscribes to, or that only one process opens, keeps no hashes and pays nothing.</div>
+      <div class="point"><b>A collision could hide a change</b>If a changed value hashed to the same 64 bits as the old one, a rewrite would leave that key out. In practice this is negligible. Appended keys never depend on hashes.</div>
+    </div>
+  </div>
+</section>
+
+<section class="scene" id="cases">
+  <div class="sh"><span class="num">03</span><h2>What a listener sees</h2></div>
+  <p class="lede">Each row is something the other process did, followed by this store's next look at the file. Changes that one operation notices together become one batch.</p>
+  <div class="card">
+    <div class="tablewrap">
+    <table>
+      <thead><tr><th>The other process</th><th>Path</th><th>The batch</th></tr></thead>
+      <tbody>
+        <tr><td>Sets <code>a</code> and removes <code>b</code></td><td><span class="tag ap">append</span>two new records</td><td class="out"><code>.externalKeys(["a", "b"])</code></td></tr>
+        <tr><td>Sets <code>a</code> to the value it already had</td><td><span class="tag ap">append</span>a new record for <code>a</code><span class="why">Appended keys are reported without comparing values.</span></td><td class="out"><code>.externalKeys(["a"])</code></td></tr>
+        <tr><td>Sets <code>a</code>, and the file fills and is compacted</td><td><span class="tag rw">rewrite</span>only <code>a</code>'s hash differs</td><td class="out"><code>.externalKeys(["a"])</code></td></tr>
+        <tr><td>Trims the file without changing a value</td><td><span class="tag rw">rewrite</span>every hash matches</td><td class="out">no batch</td></tr>
+        <tr><td>Calls <code>removeAll()</code> on keys <code>b</code> and <code>a</code></td><td><span class="tag rw">rewrite</span>every key is gone</td><td class="out"><code>.externalKeys(["a", "b"])</code><span class="why">Keys that are gone come sorted.</span></td></tr>
+        <tr><td>Writes anything while this store has no hashes</td><td><span class="tag wh">fallback</span>nothing to compare with</td><td class="out"><code>.wholeStore(.externalChange)</code></td></tr>
+        <tr><td>Writes anything, and this store runs on the C++ engine</td><td><span class="tag wh">fallback</span>the C++ core only reports that something changed</td><td class="out"><code>.wholeStore(.externalChange)</code></td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+</section>
+
+</main>
+<footer>Drawn from the <code>t3/external-change-keys</code> branch (PR #3).</footer>
+</body>
+</html>
