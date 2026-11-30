@@ -16,6 +16,7 @@
   --ask:#ffb454;       /* a decision */
   --whole:#ff6b7d;     /* falling back to a whole-store change */
   --deliver:#56c8ff;   /* delivering batches */
+  --mine:#7aa7ff;      /* the listening process */
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, "JetBrains Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
 }
@@ -79,6 +80,92 @@ svg .deliver{stroke:var(--deliver);fill:#0f1e2b}
 svg .none{stroke:var(--line2);fill:var(--bg2)}
 svg .junction{fill:#6b7891}
 
+/* 01: step by step */
+.stephead{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:flex-start;justify-content:space-between}
+.stepnum{font:600 12px var(--mono);color:var(--ask);letter-spacing:.04em}
+.steptitle{font-size:19px;font-weight:650;margin:3px 0 4px;line-height:1.25}
+.steptext{color:var(--muted);max-width:880px;margin:0;min-height:4.7em}
+.controls{display:flex;gap:8px;align-items:center;flex:none}
+button.navb{font:600 13px var(--sans);color:var(--text);background:var(--panel2);border:1px solid var(--line2);border-radius:9px;padding:8px 14px;cursor:pointer}
+button.navb:hover:not(:disabled){border-color:var(--ask)}
+button.navb:disabled{opacity:.35;cursor:default}
+.dots{display:flex;gap:5px;flex-wrap:wrap;margin-top:12px}
+.dots button{width:26px;height:24px;border-radius:6px;border:1px solid var(--line2);background:transparent;color:var(--dim);font:11px var(--mono);cursor:pointer;padding:0}
+.dots button.on{background:var(--ask);color:#1a1205;border-color:var(--ask);font-weight:700}
+.dots button.done{color:var(--muted)}
+.stage{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.25fr) minmax(0,1.4fr);gap:12px;margin-top:16px}
+@media (max-width:900px){.stage{grid-template-columns:minmax(0,1fr)}}
+.pnl{border:1px solid var(--line);border-radius:12px;padding:12px 13px;background:rgba(10,13,19,.4);min-width:0}
+.pnl h3{margin:0 0 10px;font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--c)}
+.pnl h3 small{font:11px var(--sans);letter-spacing:0;text-transform:none;color:var(--dim);margin-left:6px}
+.pnl .sub{font:11.5px var(--mono);color:var(--dim);margin:14px 0 6px}
+.pnl .sub:first-of-type{margin-top:0}
+.action{font:12.5px/1.6 var(--mono);background:var(--bg2);border:1px solid var(--line);border-left:3px solid var(--c);border-radius:8px;padding:7px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.action .cm{color:var(--dim)}
+.idle{font:12.5px var(--mono);color:var(--dim);padding:7px 0}
+.recs{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.rec{font:12.5px var(--mono);padding:4px 8px;border-radius:6px;border:1.5px solid var(--mmkv);background:#151c29;white-space:nowrap;transition:box-shadow .2s}
+.rec.a{border-color:var(--writer);background:#1c1630}
+.rec.b{border-color:var(--mine);background:#111c33}
+.rec.read{box-shadow:0 0 0 3px color-mix(in srgb,var(--find) 40%,transparent)}
+.rec .rm{color:var(--whole)}
+.mark{font:11px var(--mono);color:var(--find);border-left:2px solid var(--find);padding:3px 0 3px 6px;white-space:nowrap}
+.filenote{font-size:12.5px;color:var(--muted);margin-top:8px}
+.kv{display:grid;grid-template-columns:auto auto 1fr;gap:3px 12px;font:12.5px var(--mono);align-items:baseline}
+.kv .k{color:var(--dim)}
+.kv .chg{color:var(--ask);font-weight:600}
+.kv .ok{color:#5ee39b}
+.kv .bad{color:var(--whole)}
+.verdict{margin-top:9px;font-size:13px;border-radius:8px;padding:6px 9px;background:color-mix(in srgb,var(--c) 11%,transparent);border:1px solid color-mix(in srgb,var(--c) 40%,transparent)}
+.verdict code{white-space:nowrap}
+table.ht{width:100%;border-collapse:collapse;font:12.5px var(--mono)}
+table.ht th,table.ht td{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;font-size:12.5px;min-width:0;white-space:nowrap}
+table.ht th{font:600 11px var(--mono);color:var(--dim)}
+table.ht td.of{color:var(--dim)}
+table.ht tr.add td,table.ht tr.upd td{background:color-mix(in srgb,var(--find) 12%,transparent)}
+table.ht tr.diff td{background:color-mix(in srgb,var(--ask) 14%,transparent)}
+table.ht tr.del td{color:var(--dim)}
+table.ht tr.del td:not(:last-child){text-decoration:line-through}
+table.ht tr.same td{color:var(--muted)}
+table.ht td.bd{text-align:right}
+.badge{font:11px var(--mono);padding:1px 6px;border-radius:5px;border:1px solid currentColor}
+.badge.add,.badge.upd{color:var(--find)}
+.badge.del{color:var(--whole)}
+.badge.diff{color:var(--ask)}
+.badge.same{color:var(--dim)}
+.empty{font:12.5px var(--mono);color:var(--dim);padding:4px 0}
+.listen{margin-top:12px}
+.batches{display:flex;flex-wrap:wrap;gap:6px}
+.batch{font:12.5px var(--mono);padding:5px 9px;border-radius:7px;border:1px solid var(--line2);color:var(--muted);background:var(--bg2)}
+.batch.new{border-color:var(--deliver);color:var(--text);background:#0f1e2b;box-shadow:0 0 0 3px color-mix(in srgb,var(--deliver) 22%,transparent)}
+.batch .from{color:var(--dim);margin-right:6px}
+
+/* 03: per-key hashes */
+.pipe{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px}
+.pipe .arr{font:16px var(--mono);color:var(--dim)}
+.bytes{display:flex;align-items:stretch}
+.pipe > .bytes{max-width:100%;overflow-x:auto;padding-bottom:4px}
+.byte{font:12.5px var(--mono);padding:8px 10px;border:1.5px solid var(--line2);background:#151c29;text-align:center;white-space:nowrap}
+.byte + .byte{border-left:none}
+.byte small{display:block;font:10.5px var(--sans);color:var(--dim);margin-top:3px}
+.byte.h{border-color:var(--find);background:#0f2423}
+.grp{display:flex;flex-direction:column;align-items:stretch}
+.grp .byte:first-child{border-left:1.5px solid var(--find)}
+.grplab{font:11px var(--mono);color:var(--find);border-top:2px solid var(--find);margin-top:6px;padding-top:4px;text-align:center}
+.stepbox{font:12.5px var(--mono);border:1.5px solid var(--c);border-radius:8px;padding:8px 11px;background:color-mix(in srgb,var(--c) 9%,transparent);white-space:nowrap}
+.stepbox small{display:block;font:10.5px var(--sans);color:var(--dim);margin-top:3px}
+.pipe-notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px 18px;margin-top:16px;font-size:13.5px;color:var(--muted)}
+.pipe-notes b{color:var(--text)}
+.tl{margin-top:4px}
+.ev{display:grid;grid-template-columns:30px minmax(0,1fr) minmax(0,330px);gap:8px 16px;padding:16px 0;border-bottom:1px solid var(--line);position:relative}
+.ev:last-child{border-bottom:none}
+.ev .dot{width:30px;height:30px;border-radius:50%;font:700 12px var(--mono);display:grid;place-items:center;border:1.5px solid var(--c);color:var(--c);background:color-mix(in srgb,var(--c) 12%,transparent)}
+.ev .what b{display:block;font-size:15px;margin-bottom:2px}
+.ev .what p{margin:0;color:var(--muted);font-size:14px}
+.ev .what .who{font:600 11px var(--mono);letter-spacing:.06em;color:var(--c);text-transform:uppercase}
+.st{display:inline-block;font:11px var(--mono);padding:2px 7px;border-radius:5px;border:1px solid var(--c);color:var(--c);margin-bottom:6px}
+@media (max-width:760px){.ev{grid-template-columns:30px minmax(0,1fr)}.ev .tbl{grid-column:2}}
+
 /* Table */
 .tablewrap{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:14px}
@@ -110,14 +197,40 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
   </div>
 </header>
 <nav class="top" aria-label="Sections"><div class="in">
-  <a href="#flow"><span class="n">01</span>Finding the keys</a>
-  <a href="#hashes"><span class="n">02</span>Keeping the hashes</a>
-  <a href="#cases"><span class="n">03</span>What a listener sees</a>
+  <a href="#steps"><span class="n">01</span>Step by step</a>
+  <a href="#flow"><span class="n">02</span>The whole flow</a>
+  <a href="#hashes"><span class="n">03</span>The per-key hashes</a>
+  <a href="#cases"><span class="n">04</span>What a listener sees</a>
 </div></nav>
 <main>
 
+<section class="scene" id="steps">
+  <div class="sh"><span class="num">01</span><h2>Step by step</h2></div>
+  <p class="lede">Two processes share one multi-process store, and one of them is listening. Step through what each process does, what the files hold, and what the listener receives. The sizes, CRCs and hashes are made up for illustration. Use the buttons or the ← and → keys.</p>
+  <div class="card" id="stepper">
+    <div class="stephead">
+      <div style="min-width:0;flex:1 1 520px">
+        <div class="stepnum" id="st-num"></div>
+        <div class="steptitle" id="st-title"></div>
+        <p class="steptext" id="st-text" aria-live="polite"></p>
+      </div>
+      <div class="controls">
+        <button class="navb" id="st-prev" type="button">← Back</button>
+        <button class="navb" id="st-next" type="button">Next →</button>
+      </div>
+    </div>
+    <div class="dots" id="st-dots" role="group" aria-label="Steps"></div>
+    <div class="stage">
+      <div class="pnl" style="--c:var(--writer)"><h3>Process A<small>either core</small></h3><div id="st-a"></div></div>
+      <div class="pnl" style="--c:var(--mmkv)"><h3>The files<small>shared by both</small></h3><div id="st-files"></div></div>
+      <div class="pnl" style="--c:var(--mine)"><h3>Process B<small>Swift engine, listening</small></h3><div id="st-b"></div></div>
+    </div>
+    <div class="pnl listen" style="--c:var(--deliver)"><h3>B's listener receives</h3><div id="st-out"></div></div>
+  </div>
+</section>
+
 <section class="scene" id="flow">
-  <div class="sh"><span class="num">01</span><h2>From another process's write to a listener</h2></div>
+  <div class="sh"><span class="num">02</span><h2>From another process's write to a listener</h2></div>
   <p class="lede">At the start of each operation, a multi-process store reads the <code>.crc</code> meta file and compares it with what it last loaded. MMKV already does this to decide whether to reload. The new work is the teal steps, which only run while something is subscribed to the store. <code>StoreInstance+Loading.swift</code> (<code>checkLoadData</code>) and <code>StoreInstance+ChangeTracking.swift</code> hold the code.</p>
   <div class="card">
     <div class="legend">
@@ -267,65 +380,55 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
 </section>
 
 <section class="scene" id="hashes">
-  <div class="sh"><span class="num">02</span><h2>Keeping the hashes current</h2></div>
-  <p class="lede">The rewrite comparison needs to know what every value was before the other process rewrote the file. MMKV's index doesn't keep copies of keys; it reads them from the mapped file. So while something listens, the store keeps a table of each key's value hash: the stored value bytes, decrypted, including any expiry. The table is updated with every write this process makes. Both hashes in a comparison come from the same process, so it doesn't matter that <code>Hasher</code>'s seed differs between processes.</p>
+  <div class="sh"><span class="num">03</span><h2>The per-key hashes</h2></div>
+  <p class="lede">To compare values across a rewrite, B has to remember what every value was before. MMKV's index can't help here: it keeps no copies of keys or values, only where each record sits in the mapped file, and a rewrite replaces that file. So while something listens, B keeps a small table with one 64-bit hash per key.</p>
+
   <div class="card">
-    <div class="scroll">
-    <svg viewBox="0 0 1080 320" role="img" aria-labelledby="hash-title hash-desc">
-      <title id="hash-title">The life of the value hashes</title>
-      <desc id="hash-desc">A store starts with no hashes. The first subscription to a multi-process store turns tracking on. When an operation ends and the meta file still matches what was loaded, every value is hashed. The store's own writes update the hashes, and another process's changes update or replace them. When this process rewrites the file, or loads it from scratch, the hashes are dropped and built again when the operation ends. Closing the store or releasing its memory turns tracking off.</desc>
-      <defs>
-        <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#6b7891"/></marker>
-        <marker id="ah2-loop" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#34d6c3"/></marker>
-      </defs>
-
-      <rect class="n none" x="20" y="130" width="220" height="70" rx="12"/>
-      <text class="t" x="130" y="160">Not tracking</text>
-      <text class="s" x="130" y="181">no hashes are kept</text>
-
-      <rect class="n mmkv" x="420" y="130" width="220" height="70" rx="12"/>
-      <text class="t" x="530" y="160">Tracking</text>
-      <text class="s" x="530" y="181">no hashes yet</text>
-
-      <rect class="n find" x="840" y="130" width="220" height="70" rx="12"/>
-      <text class="t" x="950" y="160">Hashes current</text>
-      <text class="s" x="950" y="181">one per key</text>
-
-      <path class="edge" d="M240 150 H418" marker-end="url(#ah2)"/>
-      <text class="lab" x="330" y="124" text-anchor="middle">first subscription to a</text>
-      <text class="lab" x="330" y="140" text-anchor="middle">multi-process store</text>
-
-      <path class="edge" d="M640 150 H838" marker-end="url(#ah2)"/>
-      <text class="lab" x="740" y="108" text-anchor="middle">an operation ends, and the</text>
-      <text class="lab" x="740" y="124" text-anchor="middle">meta file still matches:</text>
-      <text class="lab" x="740" y="140" text-anchor="middle">hash every value</text>
-
-      <path class="edge" d="M840 182 H642" marker-end="url(#ah2)"/>
-      <text class="lab" x="740" y="202" text-anchor="middle">this process rewrites the file,</text>
-      <text class="lab" x="740" y="218" text-anchor="middle">or loads it from scratch</text>
-
-      <path class="edge loop" d="M905 130 C905 72, 995 72, 995 128" marker-end="url(#ah2-loop)"/>
-      <text class="lab" x="930" y="30" text-anchor="middle">its own write: that key's hash, updated</text>
-      <text class="dimt" x="930" y="46" text-anchor="middle">under the exclusive file lock, before encrypting</text>
-      <text class="lab" x="930" y="66" text-anchor="middle">another process's change: updated or replaced</text>
-
-      <path class="edge" d="M950 200 V278 H130 V202" marker-end="url(#ah2)"/>
-      <path class="edge" d="M530 200 V278"/>
-      <circle class="junction" cx="530" cy="278" r="4.5"/>
-      <text class="lab" x="330" y="270" text-anchor="middle">the store closes, or releases its memory</text>
-    </svg>
+    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:14px">What gets hashed</div>
+    <div class="pipe">
+      <div class="bytes" aria-label="A record: key length, key, value length, then the value">
+        <div class="byte">01<small>key length</small></div>
+        <div class="byte">a<small>key</small></div>
+        <div class="byte">06<small>value length</small></div>
+        <div class="grp">
+          <div class="bytes">
+            <div class="byte h">01<small>length</small></div>
+            <div class="byte h">"9"<small>string</small></div>
+            <div class="byte h">4 bytes<small>expiry, if any</small></div>
+          </div>
+          <div class="grplab">the value, as stored</div>
+        </div>
+      </div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:var(--find)">Hasher<small>combine(bytes:)</small></div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:var(--find)">0x52f9…<small>UInt64</small></div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:var(--mine)">"a" → 0x52f9…<small>[String: UInt64]</small></div>
     </div>
-    <div class="hint">Scroll sideways to see the whole chart.</div>
-    <div class="points">
-      <div class="point"><b>Built under the shared file lock</b>The hashes are built from the index, whose keys and values point into the mapped file. So the store takes the shared lock and checks that the meta file still describes what it loaded. If it doesn't, the operation that loads the change builds the hashes, and that change is reported as a whole-store change.</div>
-      <div class="point"><b>Only while listening</b>A store that nobody subscribes to, or that only one process opens, keeps no hashes and pays nothing.</div>
-      <div class="point"><b>A collision could hide a change</b>If a changed value hashed to the same 64 bits as the old one, a rewrite would leave that key out. In practice this is negligible. Appended keys never depend on hashes.</div>
+    <div class="pipe-notes">
+      <div><b>Bytes, not types.</b> The hash covers a value exactly as MMKV stores it, so it works the same for every value type. A different expiry counts as a different value.</div>
+      <div><b>Decrypted first.</b> In an encrypted store, B hashes the plaintext, so encrypting the same value differently doesn't look like a change.</div>
+      <div><b>Removed means gone.</b> A removal is a record with an empty value, and it takes the key out of the table.</div>
+      <div><b>Hashed in one process.</b> Both sides of a comparison are hashed by B, so <code>Hasher</code>'s per-process seed doesn't matter.</div>
     </div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:2px">How B keeps the table current</div>
+    <p class="lede" style="margin:4px 0 4px">One table, through a store's life. Each row is an event, and on the right is the table just after it.</p>
+    <div class="tl" id="tl"></div>
+  </div>
+
+  <div class="points">
+    <div class="point"><b>Built under the shared file lock</b>The table is built from the index, which points into the mapped file. So B takes the shared lock and first checks that the meta file still describes what it loaded. If another process wrote in between, building waits: the operation that loads that write reports it as <code>.wholeStore(.externalChange)</code> and then builds the table.</div>
+    <div class="point"><b>Only while listening</b>A store that nobody subscribes to, or that only one process opens, keeps no table and pays nothing. A listening store pays one <code>String</code> and one <code>UInt64</code> per key.</div>
+    <div class="point"><b>A collision could hide a change</b>If a changed value hashed to the same 64 bits as the old one, a rewrite would leave that key out. In practice this is negligible. Appended keys are read straight from the records and never depend on hashes.</div>
   </div>
 </section>
 
 <section class="scene" id="cases">
-  <div class="sh"><span class="num">03</span><h2>What a listener sees</h2></div>
+  <div class="sh"><span class="num">04</span><h2>What a listener sees</h2></div>
   <p class="lede">Each row is something the other process did, followed by this store's next look at the file. Changes that one operation notices together become one batch.</p>
   <div class="card">
     <div class="tablewrap">
@@ -347,5 +450,226 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
 
 </main>
 <footer>Drawn from the <code>t3/external-change-keys</code> branch (PR #3).</footer>
+<script>
+(function () {
+  "use strict";
+  var H = { a1: "0x7c21…", b2: "0xe0b4…", c3: "0x19d8…", a9: "0x52f9…", d5: "0xa36e…", c4: "0xf10c…" };
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function rec(k, v, who, extra) { var r = { k: k, v: v, who: who || "" }; for (var x in extra || {}) r[x] = extra[x]; return r; }
+  var BADGE = { add: "added", upd: "updated", del: "removed", same: "same", diff: "differs" };
+
+  // ---------- Step by step ----------
+  var base = [rec("a", '"1"'), rec("b", '"2"'), rec("c", '"3"')];
+  var appended = base.concat([rec("a", '"9"', "a"), rec("b", null, "a", { rm: true })]);
+  var appendedRead = base.concat([rec("a", '"9"', "a", { read: true }), rec("b", null, "a", { rm: true, read: true })]);
+  var withD = appended.concat([rec("d", '"5"', "b")]);
+  var rewritten = [rec("a", '"9"'), rec("c", '"4"', "a"), rec("d", '"5"')];
+  var rewrittenRead = rewritten.map(function (r) { var c = Object.assign({}, r); c.read = true; return c; });
+  var t0 = [{ k: "a", h: H.a1, of: '"1"' }, { k: "b", h: H.b2, of: '"2"' }, { k: "c", h: H.c3, of: '"3"' }];
+  var t1 = [{ k: "a", h: H.a9, of: '"9"' }, { k: "c", h: H.c3, of: '"3"' }];
+  var t2 = t1.concat([{ k: "d", h: H.d5, of: '"5"' }]);
+  var m1 = { seq: 1, size: 15, crc: "0x3f1a…" }, m2 = { seq: 1, size: 23, crc: "0x8be0…" };
+  var m3 = { seq: 1, size: 28, crc: "0x41c7…" }, m4 = { seq: 2, size: 15, crc: "0x9d02…" };
+  var b1 = { from: "A", text: '.externalKeys(["a", "b"])' };
+  var b2 = { from: "B", text: '.localKeys(["d"])' };
+  var b3 = { from: "A", text: '.externalKeys(["c"])' };
+
+  var steps = [
+    {
+      title: "Two processes share a store",
+      text: "Process A writes the store, and it may run either core. Process B runs the Swift engine, and something in it is subscribed, so B keeps a hash of every value it has loaded. B has read the whole file, so what it loaded matches the meta file.",
+      a: null, recs: base, mark: 3, meta: m1,
+      b: { op: null, loaded: m1, table: t0 }, out: []
+    },
+    {
+      title: "A writes two keys",
+      text: "A sets a and removes b. MMKV appends one record per write (a removal is a record with no value) and updates the meta file. That is all A does: it sends B nothing, and it writes no list of keys anywhere.",
+      a: 'store.set("9", forKey: "a")\nstore.removeValue(forKey: "b")',
+      recs: appended, mark: 3, meta: m2, metaChg: ["size", "crc"],
+      b: { op: null, loaded: m1, table: t0 }, out: []
+    },
+    {
+      title: "B's next operation checks the meta file",
+      text: "Every read or write in B starts by comparing the meta file with what B loaded. MMKV has always done this. The sequence is the same, but the size and CRC changed, so A appended records.",
+      a: null, recs: appended, mark: 3, meta: m2,
+      b: { op: 'store.value(forKey: "c")', loaded: m1, cmp: m2, verdict: "Same sequence, more data: A appended records.", vc: "var(--ask)", table: t0 }, out: []
+    },
+    {
+      title: "B reads only the new bytes",
+      text: "This is MMKV's partial load. B reads from where it stopped (byte 15) to the new end (byte 23), and checks those bytes against the CRC. They match, so B's index now includes A's records.",
+      a: null, recs: appendedRead, mark: 5, meta: m2,
+      b: { op: 'store.value(forKey: "c")', loaded: m2, table: t0 }, out: []
+    },
+    {
+      title: "B reads the new records' keys",
+      text: "The new records are exactly what A wrote, so their keys are the keys that changed: a and b. B updates their hashes: a gets the hash of its new value, and b, which no longer has a value, leaves the table. In an encrypted store, B starts decrypting at the byte where it stopped.",
+      a: null, recs: appendedRead, mark: 5, meta: m2,
+      b: {
+        op: 'store.value(forKey: "c")', loaded: m2,
+        table: [{ k: "a", h: H.a9, of: '"9"', st: "upd" }, { k: "b", h: H.b2, of: '"2"', st: "del" }, { k: "c", h: H.c3, of: '"3"' }],
+        verdict: "Changed keys: <code>a</code>, <code>b</code>", vc: "var(--find)"
+      }, out: []
+    },
+    {
+      title: "The listener is told",
+      text: "The batch waits until B's operation ends, and then every listener receives it. Here the read of c noticed the change, so the batch arrives as that read returns. Merging happens here too: external keys that are noticed before delivery wait as one batch.",
+      a: null, recs: appended, mark: 5, meta: m2,
+      b: { op: null, loaded: m2, table: t1 }, out: [b1], fresh: 0
+    },
+    {
+      title: "B writes a key of its own",
+      text: "B's own writes append records too. While B holds the exclusive file lock, and before the record is encrypted, B records the new value's hash, so the table stays current without rereading anything. Listeners receive this as a local change.",
+      a: null, recs: withD, mark: 6, meta: m3, metaChg: ["size", "crc"],
+      b: {
+        op: 'store.set("5", forKey: "d")', loaded: m3,
+        table: t1.concat([{ k: "d", h: H.d5, of: '"5"', st: "add" }])
+      }, out: [b1, b2], fresh: 1
+    },
+    {
+      title: "A rewrites the whole file",
+      text: "A sets c, but the file is full, so MMKV compacts it: it writes only each key's latest value into the file and starts a new sequence. The records B read are gone, so there is nothing left for B to scan.",
+      a: 'store.set("4", forKey: "c")\n<span class="cm">// the file is full: compact it</span>',
+      recs: rewritten, mark: null, rewrote: true, meta: m4, metaChg: ["seq", "size", "crc"],
+      b: { op: null, loaded: m3, table: t2 }, out: [b1, b2]
+    },
+    {
+      title: "B sees a new sequence",
+      text: "At B's next check, the sequence has changed, so A rewrote the file. B does a full reload, as MMKV always does, but first it sets its hash table aside.",
+      a: null, recs: rewritten, mark: null, rewrote: true, meta: m4,
+      b: { op: "store.checkForExternalChanges()", loaded: m3, cmp: m4, verdict: "New sequence: A rewrote the file. B reloads all of it.", vc: "var(--ask)", table: t2, tableLabel: "Hash table, set aside" }, out: [b1, b2]
+    },
+    {
+      title: "B compares every value's hash",
+      text: "B hashes every value it just loaded and compares each one with the hash it set aside. The hashes for a and d match, but c's differs, so c is the key A changed. A key that had a hash before but no value now would be reported too, after the others, sorted.",
+      a: null, recs: rewrittenRead, mark: 3, rewrote: true, meta: m4,
+      b: {
+        op: "store.checkForExternalChanges()", loaded: m4, before: true,
+        table: [{ k: "a", was: H.a9, h: H.a9, st: "same" }, { k: "c", was: H.c3, h: H.c4, st: "diff" }, { k: "d", was: H.d5, h: H.d5, st: "same" }],
+        verdict: "Changed keys: <code>c</code>", vc: "var(--find)"
+      }, out: [b1, b2]
+    },
+    {
+      title: "The listener is told",
+      text: "Only c is reported. Had the compaction changed no value, B would deliver no batch at all. Without a hash table to compare against, the most B could report is .wholeStore(.externalChange).",
+      a: null, recs: rewritten, mark: 3, rewrote: true, meta: m4,
+      b: { op: null, loaded: m4, table: [{ k: "a", h: H.a9, of: '"9"' }, { k: "c", h: H.c4, of: '"4"' }, { k: "d", h: H.d5, of: '"5"' }] },
+      out: [b1, b2, b3], fresh: 2
+    }
+  ];
+
+  function recHTML(r) {
+    var cls = "rec " + r.who + (r.read ? " read" : "");
+    var body = r.rm ? '<span class="rm">remove</span> ' + esc(r.k) : esc(r.k) + " = " + esc(r.v);
+    return '<span class="' + cls + '">' + body + "</span>";
+  }
+  function metaHTML(m, chg, cmp) {
+    var rows = [["sequence", "seq"], ["actualSize", "size"], ["CRC", "crc"]];
+    return '<div class="kv">' + rows.map(function (r) {
+      var v = m[r[1]] + (r[1] === "size" ? " bytes" : "");
+      var hot = chg && chg.indexOf(r[1]) >= 0;
+      var mark = "";
+      if (cmp) mark = cmp[r[1]] === m[r[1]] ? '<span class="ok">✓ same</span>' : '<span class="bad">✗ now ' + esc(cmp[r[1]]) + "</span>";
+      return '<span class="k">' + r[0] + '</span><span class="' + (hot ? "chg" : "") + '">' + esc(v) + "</span><span>" + mark + "</span>";
+    }).join("") + "</div>";
+  }
+  function tableHTML(rows, before) {
+    if (!rows.length) return '<div class="empty">empty</div>';
+    var head = before
+      ? "<tr><th>key</th><th>before</th><th>now</th><th></th></tr>"
+      : "<tr><th>key</th><th>hash</th><th>of</th><th></th></tr>";
+    return '<table class="ht"><thead>' + head + "</thead><tbody>" + rows.map(function (r) {
+      var badge = r.st ? '<span class="badge ' + r.st + '">' + BADGE[r.st] + "</span>" : "";
+      var mid = before ? "<td>" + r.was + "</td><td>" + r.h + "</td>" : "<td>" + r.h + '</td><td class="of">' + esc(r.of) + "</td>";
+      return '<tr class="' + (r.st || "") + '"><td>' + esc(r.k) + "</td>" + mid + '<td class="bd">' + badge + "</td></tr>";
+    }).join("") + "</tbody></table>";
+  }
+
+  var cur = 0;
+  var el = function (id) { return document.getElementById(id); };
+  var dots = el("st-dots");
+  steps.forEach(function (_, i) {
+    var b = document.createElement("button");
+    b.type = "button"; b.textContent = i + 1; b.setAttribute("aria-label", "Step " + (i + 1));
+    b.addEventListener("click", function () { show(i); });
+    dots.appendChild(b);
+  });
+
+  function show(i) {
+    cur = Math.max(0, Math.min(steps.length - 1, i));
+    var s = steps[cur];
+    el("st-num").textContent = "STEP " + (cur + 1) + " OF " + steps.length;
+    el("st-title").textContent = s.title;
+    el("st-text").textContent = s.text;
+    el("st-prev").disabled = cur === 0;
+    el("st-next").disabled = cur === steps.length - 1;
+    Array.prototype.forEach.call(dots.children, function (d, j) {
+      d.className = j === cur ? "on" : j < cur ? "done" : "";
+      d.setAttribute("aria-current", j === cur ? "step" : "false");
+    });
+
+    el("st-a").innerHTML = s.a
+      ? '<div class="action">' + s.a.split("\n").map(function (l) { return l.indexOf("<span") === 0 ? l : esc(l); }).join("\n") + "</div>"
+      : '<div class="idle">idle</div>';
+
+    var recs = s.recs.map(recHTML);
+    if (s.mark != null) recs.splice(s.mark, 0, '<span class="mark">B has read to here</span>');
+    var f = '<div class="sub">data file' + (s.rewrote ? " · rewritten, sequence 2" : "") + '</div><div class="recs">' + recs.join("") + "</div>";
+    if (s.rewrote && s.mark == null) f += '<div class="filenote">Every record B read is gone. The new file holds each key\'s latest value once.</div>';
+    f += '<div class="sub">.crc meta file</div>' + metaHTML(s.meta, s.metaChg);
+    el("st-files").innerHTML = f;
+
+    var b = s.b, h = "";
+    h += '<div class="sub">running</div>' + (b.op ? '<div class="action">' + esc(b.op) + "</div>" : '<div class="idle">between operations</div>');
+    h += '<div class="sub">what B loaded' + (b.cmp ? ", against the meta file" : "") + "</div>" + metaHTML(b.loaded, null, b.cmp);
+    if (b.verdict) h += '<div class="verdict" style="--c:' + b.vc + '">' + b.verdict + "</div>";
+    h += '<div class="sub">' + (b.tableLabel || "hash table") + "</div>" + tableHTML(b.table, b.before);
+    el("st-b").innerHTML = h;
+
+    el("st-out").innerHTML = s.out.length
+      ? '<div class="batches">' + s.out.map(function (o, j) {
+          return '<span class="batch' + (j === s.fresh ? " new" : "") + '"><span class="from">' + (o.from === "A" ? "from A" : "B's own") + "</span>" + esc(o.text) + "</span>";
+        }).join("") + "</div>"
+      : '<div class="empty">nothing yet</div>';
+  }
+  el("st-prev").addEventListener("click", function () { show(cur - 1); });
+  el("st-next").addEventListener("click", function () { show(cur + 1); });
+  document.addEventListener("keydown", function (e) {
+    if (e.altKey || e.metaKey || e.ctrlKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    if (e.key === "ArrowRight") { show(cur + 1); e.preventDefault(); }
+    if (e.key === "ArrowLeft") { show(cur - 1); e.preventDefault(); }
+  });
+  var start = parseInt((location.hash.match(/^#step-(\d+)$/) || [])[1], 10);
+  show(start ? start - 1 : 0);
+
+  // ---------- Hash table timeline ----------
+  var C = { A: "var(--writer)", B: "var(--mine)" };
+  var ST = {
+    off: ["not tracking", "var(--dim)"], empty: ["tracking, no table yet", "var(--mmkv)"],
+    current: ["table current", "var(--find)"], dropped: ["table dropped", "var(--whole)"]
+  };
+  var events = [
+    { who: "B", title: "Subscribes to the store", text: "The first subscription to a multi-process store turns tracking on. Before that, B keeps no table.", st: "empty", rows: [] },
+    { who: "B", title: "The subscribe call ends", text: "B takes the shared file lock, checks that the meta file still matches what it loaded, and hashes every value in its index.", st: "current",
+      rows: [{ k: "a", h: H.a1, of: '"1"', st: "add" }, { k: "b", h: H.b2, of: '"2"', st: "add" }, { k: "c", h: H.c3, of: '"3"', st: "add" }] },
+    { who: "B", title: 'Sets d = "5"', text: "While B holds the exclusive file lock, and before the record is encrypted, B records the hash of the value it is appending. Its own writes never make it reread the file.", st: "current",
+      rows: [{ k: "a", h: H.a1, of: '"1"' }, { k: "b", h: H.b2, of: '"2"' }, { k: "c", h: H.c3, of: '"3"' }, { k: "d", h: H.d5, of: '"5"', st: "add" }] },
+    { who: "A", title: 'Sets a = "9" and removes b', text: "At B's next operation, the partial load reads A's records. Each key gets the hash of its value now, and the removed key leaves the table. Those keys are what B reports.", st: "current",
+      rows: [{ k: "a", h: H.a9, of: '"9"', st: "upd" }, { k: "b", h: H.b2, of: '"2"', st: "del" }, { k: "c", h: H.c3, of: '"3"' }, { k: "d", h: H.d5, of: '"5"' }] },
+    { who: "B", title: "Trims or compacts the file itself", text: "When B rewrites the file, it drops the table rather than patching it, since a rewrite can change any record's bytes. B's own rewrite is not reported as external.", st: "dropped", rows: [] },
+    { who: "B", title: "That operation ends", text: "The table is built again from the index, under the shared lock, the same way as after subscribing.", st: "current",
+      rows: [{ k: "a", h: H.a9, of: '"9"', st: "add" }, { k: "c", h: H.c3, of: '"3"', st: "add" }, { k: "d", h: H.d5, of: '"5"', st: "add" }] },
+    { who: "A", title: 'Sets c = "4" and compacts', text: "At B's next operation, the full reload sets the old table aside, builds a new one, and compares the two. Only c differs, so only c is reported. The new table replaces the old one.", st: "current", before: true,
+      rows: [{ k: "a", was: H.a9, h: H.a9, st: "same" }, { k: "c", was: H.c3, h: H.c4, st: "diff" }, { k: "d", was: H.d5, h: H.d5, st: "same" }] },
+    { who: "B", title: "Closes, or releases its memory", text: "Tracking turns off and the table is freed. The next subscription starts again from the first row.", st: "off", rows: [] }
+  ];
+  el("tl").innerHTML = events.map(function (e, i) {
+    var st = ST[e.st];
+    var tbl = e.rows.length ? tableHTML(e.rows, e.before) : '<div class="empty">' + (e.st === "dropped" ? "no table: built again when the operation ends" : "no table") + "</div>";
+    return '<div class="ev" style="--c:' + C[e.who] + '"><div class="dot">' + (i + 1) + '</div>' +
+      '<div class="what"><span class="who">' + (e.who === "A" ? "another process" : "this process, B") + "</span><b>" + esc(e.title) + "</b><p>" + esc(e.text) + "</p></div>" +
+      '<div class="tbl"><span class="st" style="--c:' + st[1] + '">' + st[0] + "</span>" + tbl + "</div></div>";
+  }).join("");
+})();
+</script>
 </body>
 </html>
