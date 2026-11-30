@@ -22,9 +22,24 @@ binding may differ for a reason it states in its own README.
 - It **must** compare `swiftmmkv_abi_version()` with the `SWIFTMMKV_ABI_VERSION` it was built
   against when it loads, and refuse to load on a mismatch.
 - It **must** ship the Swift runtime wherever the platform does not provide it, so that
-  installing the binding is all a user does.
+  installing the binding is all a user does. The libraries of "Building the library" carry it.
 - When the header lacks something a binding needs, add it to the C interface, with tests, in
   the same change. A binding outside this repository opens an issue instead.
+
+## Building the library
+
+[`Scripts/build-c-library.sh`](Scripts/build-c-library.sh) builds the C interface as one library,
+and puts it beside a copy of the header. A binding **must** build the library with it, and not
+with flags of its own, so that every binding ships the same one.
+
+| Library | Built by | For a language that |
+|---|---|---|
+| `libswiftmmkv.so`, `libswiftmmkv.dylib` | `Scripts/build-c-library.sh` | Loads a library at run time, such as Python, Kotlin and Java, C#, and JavaScript |
+| `libswiftmmkv.a` | `Scripts/build-c-library.sh --static` | Links into its own binary, such as Rust and Go |
+
+A static library leaves the system's libraries to whoever links it. The script's comment
+lists them for each platform, and [`Scripts/test-c-library.sh`](Scripts/test-c-library.sh)
+links a C program with each kind, which is the place to look for a working command.
 
 ## Two layers
 
@@ -56,7 +71,7 @@ A binding has a raw layer and an idiomatic layer.
 | Errors | A status other than `SWIFTMMKV_OK` becomes one error type that carries the status code. | Exception with a code, sealed class, error enum |
 | Keys | String keys always work. Typed keys, which pair a name with a type and optionally a default, sit beside them. | Key objects, descriptors, property delegates |
 | Coding | Values of the user's own types go through the language's serialization, chosen by the caller. No list of supported types is built in. | `serde`, `kotlinx.serialization`, dataclasses |
-| Exclusive lock | It is scoped to a block. No bare lock and unlock pair is exposed. | Closure, context manager, lambda |
+| Exclusive lock | It is scoped to a block. No bare lock and unlock pair is exposed. A block that took nothing, because the store is suspended or closed, is told apart from one that did. | Closure, context manager, lambda, guard |
 | Changes | A listener receives one batch per operation, with its keys and whether the change was external. A batch reads values from the store. | Callback, plus `Flow`, async iterator, `Stream` |
 | Subscriptions | Each returns a handle that cancels it, and cancelling twice is harmless. | Handle object, context manager, RAII |
 | Expiry | It is an explicit argument of a write, and never a default. | Optional parameter |
@@ -104,6 +119,13 @@ but not stand in for one.
   Catch it, and raise it again on the caller's side where there is one.
 - The header forbids closing a store from inside a locked block. A binding **must** turn that
   into an error, and not make the call.
+- The exclusive lock belongs to a thread of the operating system. Where the language moves
+  its tasks between threads, as goroutines and coroutines are, a binding **must** keep a
+  locked block on one thread: by pinning the task to its thread for the length of the block,
+  by a guard that cannot be sent to another thread, or by a block that cannot suspend.
+- `swiftmmkv_store_unlock_exclusive` returns false when it gave nothing up. After a lock that
+  returned true, that means the block changed threads, and a binding **must** report it as an
+  error and not ignore it.
 
 ## Optional dependencies
 
@@ -139,5 +161,6 @@ A binding is done when all of these hold.
 
 1. Every **must** above is met.
 2. The raw layer's parity test passes.
-3. `Scripts/check-c-interface.sh` passes after any change to the header.
+3. `Scripts/check-c-interface.sh` and `Scripts/test-c-library.sh` pass after any change to the
+   header.
 4. Its CI job is green on every platform it claims to support.
