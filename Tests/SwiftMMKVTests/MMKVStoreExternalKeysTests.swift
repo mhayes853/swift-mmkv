@@ -145,6 +145,30 @@ struct MMKVStoreExternalKeysTests {
     #expect(store.value(forKey: "a", as: String.self) == "2")
   }
 
+  @Test(arguments: [nil, MMKVConfiguration.Encryption.aes128(key: "secret")])
+  func `A Rewrite Reports The Values That Changed, Short Or Long`(
+    encryption: MMKVConfiguration.Encryption?
+  ) throws {
+    let long = String(repeating: "x", count: 100)
+    let (other, store, recorder, subscription) = try observedPair(encryption: encryption) {
+      $0.set(Int32(0), forKey: "zero")
+      $0.set(Int32(7), forKey: "short")
+      $0.set(long, forKey: "long")
+      $0.set(long + "a", forKey: "changed")
+    }
+    defer { subscription.cancel() }
+
+    other.removeAll()
+    // The same zero bytes, but four of them rather than one.
+    other.set(Float(0), forKey: "zero")
+    other.set(Int32(7), forKey: "short")
+    other.set(long, forKey: "long")
+    other.set(long + "b", forKey: "changed")
+    store.checkForExternalChanges()
+
+    #expect(recorder.batches == [[.externalKey("zero"), .externalKey("changed")]])
+  }
+
   @Test func `This Process's Own Writes Are Not Reported As External After A Rewrite`() throws {
     let (other, store, recorder, subscription) = try observedPair {
       $0.set("1", forKey: "a")

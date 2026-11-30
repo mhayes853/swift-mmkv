@@ -158,7 +158,7 @@ extension StoreState {
       self.lockProcess(.shared)
       defer { self.unlockProcess(.shared) }
       self.needLoadFromFile = false
-      // What changed while nothing was loaded is not reported, so the hashes start again.
+      // What changed while nothing was loaded is not reported, so the fingerprints start again.
       self.changeTracker = nil
       self.loadFromFile()
       return

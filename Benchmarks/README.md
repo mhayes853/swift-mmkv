@@ -30,6 +30,10 @@ jemalloc`). Set `BENCHMARK_DISABLE_JEMALLOC=1` to build without it.
 | `open.plain`, `open.encrypted` | Opening a store of 10,000 strings and reading its count |
 | `reload.append` | A read after another instance appended a value |
 | `reload.full` | A read after another instance cleared the file and wrote 1,000 values |
+| `write.{int32,double,string}.multiProcess` | A write to a multi-process store, which takes the file lock |
+| `write.{int32,double,string}.subscribed` | A write to a single-process store that something listens to, which keeps no fingerprints: the cost of telling the listener |
+| `write.{int32,double,string}.tracked` | A write to a multi-process store that something listens to, which also keeps a fingerprint of every value |
+| `reload.full.{int32,double,string}.tracked` | `reload.full` with a listener, so the reader fingerprints every value and compares them with the ones from before |
 
 Results are reported, not gated. Optimizing the Swift core comes after it matches the C++ one.
 

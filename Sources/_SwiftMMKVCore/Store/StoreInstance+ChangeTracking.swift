@@ -4,8 +4,8 @@
 // When another process appends to the file, the records it appended are exactly the keys it set
 // or removed, and they are read straight from the file. When it rewrites the whole file, as a
 // compaction does, the records this instance knew are gone, so it compares the value of each key
-// with the one it last saw. For that it keeps a hash of every value, which it updates as it
-// appends records of its own. The hashes are only kept while something listens to a
+// with the one it last saw. For that it keeps a fingerprint of every value, which it updates as it
+// appends records of its own. The fingerprints are only kept while something listens to a
 // multi-process store, since nothing else asks what changed.
 //
 // Nothing here is written to the files, so any process may change the store, whichever core it
@@ -30,14 +30,28 @@ package enum ContentChange: Equatable, Sendable {
   }
 }
 
-/// A hash of each key's value, as this instance last saw the file.
+/// A fingerprint of each key's value, as this instance last saw the file.
 ///
-/// A value is hashed as it is stored: the bytes of its record's value, decrypted, with the
-/// length of a string or byte value and any expiry time.
+/// A value is fingerprinted as it is stored: the bytes of its record's value, decrypted, with
+/// the length of a string or byte value and any expiry time. The key is not part of it.
 struct ChangeTracker {
-  var hashes: [String: UInt64]
+  var fingerprints: [String: UInt64]
 
-  static func hash(_ value: UnsafeRawBufferPointer) -> UInt64 {
+  /// The longest value that is its own fingerprint.
+  static let maxInlineCount = 7
+
+  /// The fingerprint of a value whose stored bytes are `value`.
+  ///
+  /// A value of up to ``maxInlineCount`` bytes, as most numbers, booleans and short strings are,
+  /// is its own fingerprint: its bytes, with its length in the top byte. So two such values have
+  /// the same fingerprint exactly when they are the same. A longer value's fingerprint is a hash
+  /// of its bytes, which matches another value's only by a 1 in 2^64 chance.
+  static func fingerprint(_ value: UnsafeRawBufferPointer) -> UInt64 {
+    if value.count <= Self.maxInlineCount {
+      var bytes: UInt64 = 0
+      withUnsafeMutableBytes(of: &bytes) { $0.copyMemory(from: value) }
+      return UInt64(value.count) << 56 | UInt64(littleEndian: bytes)
+    }
     var hasher = Hasher()
     hasher.combine(bytes: value)
     return UInt64(bitPattern: Int64(hasher.finalize()))
@@ -46,9 +60,9 @@ struct ChangeTracker {
   /// Records that `key` now has `value`, or no value when `value` is empty.
   mutating func record(_ key: String, value: UnsafeRawBufferPointer) {
     if value.isEmpty {
-      self.hashes.removeValue(forKey: key)
+      self.fingerprints.removeValue(forKey: key)
     } else {
-      self.hashes[key] = Self.hash(value)
+      self.fingerprints[key] = Self.fingerprint(value)
     }
   }
 }
@@ -56,17 +70,17 @@ struct ChangeTracker {
 extension StoreState {
   // MARK: - Turning tracking on and off
 
-  /// Whether the hashes are kept, which only a multi-process store needs.
+  /// Whether the fingerprints are kept, which only a multi-process store needs.
   var keepsChangeTracker: Bool {
     self.tracksChangedKeys && self.isMultiProcess
   }
 
-  /// Builds the hashes, unless they are already built, nothing loaded, or another process changed
+  /// Builds the fingerprints, unless they are already built, nothing loaded, or another process changed
   /// the file since this instance last read it. Called at the end of each operation.
   ///
-  /// The hashes are built from the index, whose keys and values are read from the file, so this
+  /// The fingerprints are built from the index, whose keys and values are read from the file, so this
   /// takes the shared file lock and checks that the metadata still describes what this instance
-  /// loaded. If it does not, the hashes are built at the end of the operation that loads the
+  /// loaded. If it does not, the fingerprints are built at the end of the operation that loads the
   /// change, which reports it as a change to any key.
   mutating func buildChangeTrackerIfNeeded() {
     guard self.keepsChangeTracker, self.changeTracker == nil, !self.needLoadFromFile,
@@ -86,29 +100,30 @@ extension StoreState {
     self.changeTracker = self.makeChangeTracker().tracker
   }
 
-  /// The hashes of the values the index holds, and its keys in the order of their records.
+  /// The fingerprints of the values the index holds, and its keys in the order of their records.
   func makeChangeTracker() -> (tracker: ChangeTracker, keys: [String]) {
-    var hashes = [String: UInt64]()
+    var fingerprints = [String: UInt64]()
     var keys = [String]()
     if self.crypter != nil {
-      hashes.reserveCapacity(self.dicCrypt.count)
+      fingerprints.reserveCapacity(self.dicCrypt.count)
       keys.reserveCapacity(self.dicCrypt.count)
       for slot in self.dicCrypt.slotsInRecordOrder() {
         let key = String(decoding: self.dicCrypt.key(at: slot), as: UTF8.self)
-        hashes[key] = self.value(of: self.dicCrypt.entry(at: slot)).withBytes(ChangeTracker.hash)
+        fingerprints[key] = self.value(of: self.dicCrypt.entry(at: slot))
+          .withBytes(ChangeTracker.fingerprint)
         keys.append(key)
       }
     } else if let base = self.dataBase {
-      hashes.reserveCapacity(self.dic.count)
+      fingerprints.reserveCapacity(self.dic.count)
       keys.reserveCapacity(self.dic.count)
       for slot in self.dic.slotsInRecordOrder() {
         let location = self.dic.location(at: slot)
         let key = String(decoding: RecordIndex.key(at: location, in: base), as: UTF8.self)
-        hashes[key] = ChangeTracker.hash(RecordIndex.value(at: location, in: base))
+        fingerprints[key] = ChangeTracker.fingerprint(RecordIndex.value(at: location, in: base))
         keys.append(key)
       }
     }
-    return (ChangeTracker(hashes: hashes), keys)
+    return (ChangeTracker(fingerprints: fingerprints), keys)
   }
 
   // MARK: - This instance's writes
@@ -120,7 +135,7 @@ extension StoreState {
     self.changeTracker!.record(String(decoding: key, as: UTF8.self), value: value)
   }
 
-  /// Forgets the hashes after this instance rewrote the whole file, which can change any value's
+  /// Forgets the fingerprints after this instance rewrote the whole file, which can change any value's
   /// bytes, so that the end of the operation builds them again.
   mutating func invalidateChangeTracker() {
     self.changeTracker = nil
@@ -129,7 +144,8 @@ extension StoreState {
   // MARK: - Other processes' writes
 
   /// The keys another process appended from `position` up to the data's end, which a partial
-  /// load just read, with the hashes updated to their values. `nil` if the hashes are not kept.
+  /// load just read, with the fingerprints updated to their values. `nil` if the fingerprints
+  /// are not kept.
   mutating func trackAppendedRecords(from position: Int) -> [String]? {
     guard self.changeTracker != nil, let keys = self.appendedKeys(from: position) else {
       self.changeTracker = nil
@@ -172,16 +188,16 @@ extension StoreState {
   }
 
   /// The keys another process changed by rewriting the whole file, which a full load just read:
-  /// those whose values differ from the ones `old` hashes. The hashes are replaced with the new
-  /// values'.
+  /// those whose values differ from the ones `old` fingerprints. The fingerprints are replaced
+  /// with the new values'.
   ///
   /// The keys that now have a value come first, in the order of their records, and then the
   /// keys that no longer have one, sorted.
   mutating func trackRewrite(from old: ChangeTracker) -> [String] {
     let (new, order) = self.makeChangeTracker()
     self.changeTracker = new
-    var keys = order.filter { old.hashes[$0] != new.hashes[$0] }
-    keys += old.hashes.keys.filter { new.hashes[$0] == nil }.sorted()
+    var keys = order.filter { old.fingerprints[$0] != new.fingerprints[$0] }
+    keys += old.fingerprints.keys.filter { new.fingerprints[$0] == nil }.sorted()
     return keys
   }
 }

@@ -635,7 +635,8 @@ A listener is given one batch for each change, and a batch is one of three kinds
   backup, or closed. Closing gives the last batch a listener receives.
 
 Only multi-process stores on the Swift engine tell which keys another process changed. They
-start once something subscribes to them, since telling takes a hash of each value. The keys are
+start once something subscribes to them, since telling takes a fingerprint of each value: the
+value itself when it is at most seven bytes, and a 64-bit hash of it otherwise. The keys are
 read from what the other process wrote to the files, so that process can run either engine, or
 another app's copy of MMKV. A store on the C++ engine reports every external change as
 `.wholeStore(.externalChange)`.

@@ -19,6 +19,7 @@ let benchmarks: @Sendable () -> Void = {
     registerValueBenchmarks(engine)
     registerOpenBenchmarks(engine)
     registerReloadBenchmarks(engine)
+    registerTrackingBenchmarks(engine)
   }
 }
 
@@ -202,6 +203,84 @@ private func registerReloadBenchmarks(_ engine: MMKVConfiguration.Engine) {
     benchmark.stopMeasurement()
   } setup: {
     full.value = try openLinkedStores(engine: engine)
+  }
+}
+
+// MARK: - Tracking changed keys
+
+/// While something listens to a multi-process store on the Swift engine, the store keeps a
+/// fingerprint of every value, to tell which keys another process changed. The C++ engine keeps
+/// none, so its results are the same store without that cost.
+///
+/// Each value type is written to a multi-process store with and without a listener, and to a
+/// single-process store with one, which separates fingerprinting from telling the listener. A
+/// full reload is measured with a listener, which fingerprints every value and compares them with
+/// the ones from before.
+private func registerTrackingBenchmarks(_ engine: MMKVConfiguration.Engine) {
+  let perOperation = Benchmark.Configuration(scalingFactor: .kilo)
+  let values: [(name: String, write: @Sendable (MMKVStore, Int) -> Void)] = [
+    ("int32", { store, index in store.set(Int32(index), forKey: keys[index]) }),
+    ("double", { store, index in store.set(Double(index) + 0.5, forKey: keys[index]) }),
+    ("string", { store, index in setString(in: store, at: index) })
+  ]
+  for (name, write) in values {
+    // `write.string.multiProcess` above is the string case without a listener.
+    if name != "string" {
+      let untracked = Fixture<MMKVStore>()
+      Benchmark("write.\(name).multiProcess/\(engine)", configuration: perOperation) { benchmark in
+        for _ in benchmark.scaledIterations {
+          write(untracked.value, untracked.next())
+        }
+      } setup: {
+        untracked.value = try openStore(engine: engine, mode: .multiProcess)
+      }
+    }
+
+    // A single-process store keeps no fingerprints, so this is the cost of telling a listener.
+    let subscribed = Fixture<(store: MMKVStore, subscription: MMKVSubscription)>()
+    Benchmark("write.\(name).subscribed/\(engine)", configuration: perOperation) { benchmark in
+      for _ in benchmark.scaledIterations {
+        write(subscribed.value.store, subscribed.next())
+      }
+    } setup: {
+      let store = try openStore(engine: engine, fill: write)
+      subscribed.value = (store, store.subscribe { blackHole($0) })
+    }
+
+    let tracked = Fixture<(store: MMKVStore, subscription: MMKVSubscription)>()
+    Benchmark("write.\(name).tracked/\(engine)", configuration: perOperation) { benchmark in
+      for _ in benchmark.scaledIterations {
+        write(tracked.value.store, tracked.next())
+      }
+    } setup: {
+      let store = try openStore(engine: engine, mode: .multiProcess, fill: write)
+      tracked.value = (store, store.subscribe { blackHole($0) })
+    }
+
+    // The writer clears the file and writes the same 1,000 values again, so the reader reloads
+    // and compares every value, and finds none changed.
+    let reload = Fixture<
+      (stores: (reader: MMKVStore, writer: MMKVStore), subscription: MMKVSubscription)
+    >()
+    Benchmark(
+      "reload.full.\(name).tracked/\(engine)",
+      configuration: .init(maxIterations: 1_000)
+    ) { benchmark in
+      let writer = reload.value.stores.writer
+      writer.removeAll(keepingCapacity: true)
+      for index in 0..<1_000 {
+        write(writer, index)
+      }
+      benchmark.startMeasurement()
+      blackHole(reload.value.stores.reader.count)
+      benchmark.stopMeasurement()
+    } setup: {
+      let stores = try openLinkedStores(engine: engine)
+      for index in 0..<1_000 {
+        write(stores.writer, index)
+      }
+      reload.value = (stores, stores.reader.subscribe { blackHole($0) })
+    }
   }
 }
 

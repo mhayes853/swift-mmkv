@@ -147,8 +147,10 @@ It also reports more than the C++ core, without writing anything more to the fil
 - **It tells which keys another process changed.** The C++ core reports that a store changed,
   and not what. Once something subscribes to a multi-process store, the Swift core reads the
   keys of the records another process appended, and after another process rewrites the whole
-  file it compares each value with a hash of the one it last saw. It keeps those hashes up to
-  date as it appends records of its own, and builds them again after it rewrites the file
+  file it compares each value with a fingerprint of the one it last saw: the value's bytes
+  themselves when there are at most seven, as for most numbers, booleans and short strings, and
+  a 64-bit hash of them otherwise. It keeps those fingerprints up to date as it appends records
+  of its own, and builds them again after it rewrites the file
   itself. Since the keys come from the files, the other process can run either core. See
   `StoreInstance+ChangeTracking.swift`, and `Tests/SwiftMMKVTests/MMKVStoreExternalKeysTests.swift`
   and the differential tests.

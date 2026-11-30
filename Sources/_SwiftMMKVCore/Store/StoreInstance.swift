@@ -69,10 +69,10 @@ package final class StoreInstance: Sendable {
   /// Starts telling the content-changed handler which keys another process changed, for a
   /// multi-process store.
   ///
-  /// This keeps a hash of each value until ``clearMemoryCache()`` or the instance's files are
-  /// released, and builds the hashes again at the next operation after that.
+  /// This keeps a fingerprint of each value until ``clearMemoryCache()`` or the instance's files are
+  /// released, and builds the fingerprints again at the next operation after that.
   ///
-  /// - Parameter loading: Whether to load the store and build the hashes now, which takes the
+  /// - Parameter loading: Whether to load the store and build the fingerprints now, which takes the
   ///   file lock, so that the next change can be told. Otherwise they are built at the end of
   ///   the next operation, and a change that operation notices is ``ContentChange/unknown``.
   package func trackChangedKeys(loading: Bool) {
@@ -156,7 +156,7 @@ struct StoreState: ~Copyable {
   var pendingContentChange: ContentChange?
   /// Whether to tell which keys another process changed. See StoreInstance+ChangeTracking.swift.
   var tracksChangedKeys = false
-  /// The hashes of the values, while ``tracksChangedKeys`` is set and they are built.
+  /// The fingerprints of the values, while ``tracksChangedKeys`` is set and they are built.
   var changeTracker: ChangeTracker?
 
   /// The position and size of the output, as `CodedOutputData` keeps them. The size is fixed when

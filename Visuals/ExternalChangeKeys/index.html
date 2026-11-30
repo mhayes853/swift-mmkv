@@ -140,7 +140,7 @@ table.ht td.bd{text-align:right}
 .batch.new{border-color:var(--deliver);color:var(--text);background:#0f1e2b;box-shadow:0 0 0 3px color-mix(in srgb,var(--deliver) 22%,transparent)}
 .batch .from{color:var(--dim);margin-right:6px}
 
-/* 03: per-key hashes */
+/* 03: value fingerprints */
 .pipe{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px}
 .pipe .arr{font:16px var(--mono);color:var(--dim)}
 .bytes{display:flex;align-items:stretch}
@@ -153,6 +153,16 @@ table.ht td.bd{text-align:right}
 .grp .byte.h:first-child{border-left:1.5px solid var(--find)}
 .byte.k{border-color:var(--mine);background:#111c33}
 .grp .byte.k:first-child{border-left:1.5px solid var(--mine)}
+.byte.h.ex{border-color:#5ee39b;background:#10251a}
+.grp .byte.h.ex:first-child{border-left-color:#5ee39b}
+.grplab.ex{color:#5ee39b;border-top-color:#5ee39b}
+.byte.h.hs{border-color:var(--ask);background:#231b10}
+.grp .byte.h.hs:first-child{border-left-color:var(--ask)}
+.grplab.hs{color:var(--ask);border-top-color:var(--ask)}
+.fk{font:10.5px var(--mono);padding:0 4px;border-radius:4px;margin-right:5px;border:1px solid currentColor;vertical-align:1px}
+.fk.ex{color:#5ee39b}
+.fk.hs{color:var(--ask)}
+.htwrap{overflow-x:auto}
 .grplab.key{color:var(--mine);border-top-color:var(--mine)}
 .grplab.skip{color:var(--dim);border-top-color:var(--line2)}
 .defn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;font-size:14px;color:var(--muted);border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:rgba(10,13,19,.35);margin-bottom:18px;align-items:baseline}
@@ -164,7 +174,7 @@ table.ht td.bd{text-align:right}
 .pipe-notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px 18px;margin-top:16px;font-size:13.5px;color:var(--muted)}
 .pipe-notes b{color:var(--text)}
 .tl{margin-top:4px}
-.ev{display:grid;grid-template-columns:30px minmax(0,1fr) minmax(0,330px);gap:8px 16px;padding:16px 0;border-bottom:1px solid var(--line);position:relative}
+.ev{display:grid;grid-template-columns:30px minmax(0,1fr) minmax(0,400px);gap:8px 16px;padding:16px 0;border-bottom:1px solid var(--line);position:relative}
 .ev:last-child{border-bottom:none}
 .ev .dot{width:30px;height:30px;border-radius:50%;font:700 12px var(--mono);display:grid;place-items:center;border:1.5px solid var(--c);color:var(--c);background:color-mix(in srgb,var(--c) 12%,transparent)}
 .ev .what b{display:block;font-size:15px;margin-bottom:2px}
@@ -195,25 +205,25 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
 <header class="hero">
   <div class="eyebrow">SwiftMMKV · External changes</div>
   <h1>How a store tells which keys another process changed</h1>
-  <p>Nothing about the change travels between the processes. The writer, which may run either core, writes the store as MMKV always has. The store that notices the change works out the keys itself, from what the file now holds. If the other process appended records, it reads those records' keys. If the other process rewrote the file, it hashes each key's value and compares that with the hash of the key's value from before. The keys themselves are never hashed.</p>
+  <p>Nothing about the change travels between the processes. The writer, which may run either core, writes the store as MMKV always has. The store that notices the change works out the keys itself, from what the file now holds. If the other process appended records, it reads those records' keys. If the other process rewrote the file, it compares a fingerprint of each key's value with the one from before: the value's bytes themselves when it is short, and a hash of them when it is long. Keys are never hashed.</p>
   <div class="facts">
     <span class="fact">extra data in the files <b>none</b></span>
     <span class="fact">writers <b>either core</b></span>
     <span class="fact">readers that report keys <b>Swift engine only</b></span>
-    <span class="fact">memory while listening <b>per key: its name + a value hash</b></span>
+    <span class="fact">memory while listening <b>per key: its name + a value fingerprint</b></span>
   </div>
 </header>
 <nav class="top" aria-label="Sections"><div class="in">
   <a href="#steps"><span class="n">01</span>Step by step</a>
   <a href="#flow"><span class="n">02</span>The whole flow</a>
-  <a href="#hashes"><span class="n">03</span>The value hashes</a>
+  <a href="#hashes"><span class="n">03</span>The value fingerprints</a>
   <a href="#cases"><span class="n">04</span>What a listener sees</a>
 </div></nav>
 <main>
 
 <section class="scene" id="steps">
   <div class="sh"><span class="num">01</span><h2>Step by step</h2></div>
-  <p class="lede">Two processes share one multi-process store, and one of them is listening. Step through what each process does, what the files hold, and what the listener receives. The sizes, CRCs and hashes are made up for illustration. Use the buttons or the ← and → keys.</p>
+  <p class="lede">Two processes share one multi-process store, and one of them is listening. Step through what each process does, what the files hold, and what the listener receives. The sizes, CRCs and hashes are made up for illustration; the short values' bytes are real. Use the buttons or the ← and → keys.</p>
   <div class="card" id="stepper">
     <div class="stephead">
       <div style="min-width:0;flex:1 1 520px">
@@ -251,7 +261,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     <div class="scroll">
     <svg viewBox="0 0 1080 1190" role="img" aria-labelledby="flow-title flow-desc">
       <title id="flow-title">Flow from another process's write to a listener's batch</title>
-      <desc id="flow-desc">Another process writes the data file and the meta file, and nothing else. On its next operation, this process compares the meta file with what it loaded. If the sequence is the same but the CRC or size changed, the other process appended: a partial load reads the new bytes, and if the value hashes are built, the keys of the new records are read and reported. If the sequence changed, the other process rewrote the file: a full reload reads everything, and if the value hashes are built, each key's value hash is compared with the one it had before and the keys that differ are reported. If the new bytes fail their CRC, the append is treated as a rewrite. Without value hashes, the change is reported as a whole-store change. The batches wait, merged, until listeners are called when the operation ends.</desc>
+      <desc id="flow-desc">Another process writes the data file and the meta file, and nothing else. On its next operation, this process compares the meta file with what it loaded. If the sequence is the same but the CRC or size changed, the other process appended: a partial load reads the new bytes, and if the fingerprints are built, the keys of the new records are read and reported. If the sequence changed, the other process rewrote the file: a full reload reads everything, and if the fingerprints are built, each key's value fingerprint is compared with the one it had before and the keys that differ are reported. If the new bytes fail their CRC, the append is treated as a rewrite. Without fingerprints, the change is reported as a whole-store change. The batches wait, merged, until listeners are called when the operation ends.</desc>
       <defs>
         <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#6b7891"/></marker>
         <marker id="ah-no" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff6b7d"/></marker>
@@ -318,7 +328,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
       <text class="dimt" x="242" y="664">yes</text>
 
       <polygon class="n ask" points="230,676 335,720 230,764 125,720"/>
-      <text class="t" x="230" y="716" style="font-size:13px">Value hashes</text>
+      <text class="t" x="230" y="716" style="font-size:13px">Fingerprints</text>
       <text class="t" x="230" y="733" style="font-size:13px">built?</text>
 
       <path class="edge" d="M230 764 V794" marker-end="url(#ah)"/>
@@ -328,7 +338,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
       <text class="t" x="230" y="821">Read the new records' keys</text>
       <text class="s" x="230" y="842">from the old end to the new end,</text>
       <text class="s" x="230" y="860">decrypting from that offset if encrypted,</text>
-      <text class="s" x="230" y="878">and update those keys' value hashes</text>
+      <text class="s" x="230" y="878">and update those keys' fingerprints</text>
 
       <path class="edge out" d="M230 892 V978" marker-end="url(#ah-out)"/>
       <text class="lab m" x="242" y="932">.externalKeys(keys)</text>
@@ -341,14 +351,14 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
       <path class="edge" d="M850 532 V674" marker-end="url(#ah)"/>
 
       <polygon class="n ask" points="850,676 955,720 850,764 745,720"/>
-      <text class="t" x="850" y="716" style="font-size:13px">Value hashes</text>
+      <text class="t" x="850" y="716" style="font-size:13px">Fingerprints</text>
       <text class="t" x="850" y="733" style="font-size:13px">built?</text>
 
       <path class="edge" d="M850 764 V794" marker-end="url(#ah)"/>
       <text class="dimt" x="862" y="784">yes</text>
 
       <rect class="n find" x="710" y="796" width="280" height="96" rx="10"/>
-      <text class="t" x="850" y="821">Compare each key's value hash</text>
+      <text class="t" x="850" y="821">Compare each key's fingerprint</text>
       <text class="s" x="850" y="842">with the one from before the load: keys</text>
       <text class="s" x="850" y="860">that differ or are new, in record order,</text>
       <text class="s" x="850" y="878">then keys now gone, sorted</text>
@@ -387,64 +397,83 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
 </section>
 
 <section class="scene" id="hashes">
-  <div class="sh"><span class="num">03</span><h2>The value hashes</h2></div>
-  <p class="lede">To compare values across a rewrite, B has to remember what every value was before. MMKV's index can't help here: it keeps no copies of keys or values, only where each record sits in the mapped file, and a rewrite replaces that file. So while something listens, B keeps a table that maps each key to a 64-bit hash of that key's value.</p>
+  <div class="sh"><span class="num">03</span><h2>The value fingerprints</h2></div>
+  <p class="lede">To compare values across a rewrite, B has to remember what every value was before. MMKV's index can't help: it keeps no copies of keys or values, only where each record sits in the mapped file, and a rewrite replaces that file. So while something listens, B keeps a table that maps each key to a 64-bit fingerprint of that key's value.</p>
 
   <div class="card">
-    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:14px">What gets hashed: the value, not the key</div>
+    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:14px">What a fingerprint is: the value, not the key</div>
     <div class="defn">
-      <span class="term" style="color:var(--mine)">key</span><span>The key's name, copied from its record and stored as a <code>String</code>. It is not hashed; it is what the table is looked up by.</span>
-      <span class="term" style="color:var(--find)">value hash</span><span>A 64-bit <code>Hasher</code> result over the bytes of that key's value, exactly as the record stores them. This is the only thing hashed.</span>
-      <span class="no">So the table is <code>[String: UInt64]</code>, from key to value hash. Nothing hashes the key, the key and value together, or the whole record.</span>
+      <span class="term" style="color:var(--mine)">key</span><span>The key's name, copied from its record and stored as a <code>String</code>. It is never hashed or fingerprinted; it is what the table is looked up by.</span>
+      <span class="term" style="color:var(--find)">fingerprint</span><span>A <code>UInt64</code> made from that key's value bytes, exactly as the record stores them. <b style="color:#5ee39b">Up to 7 bytes</b>: the bytes themselves, with their count in the top byte, so equal fingerprints mean equal values. <b style="color:var(--ask)">8 bytes or more</b>: a 64-bit <code>Hasher</code> hash of the bytes.</span>
+      <span class="no">So the table is <code>[String: UInt64]</code>, from key to value fingerprint. Keys are never hashed, and of the values only the long ones are.</span>
     </div>
+
     <div class="pipe">
-      <div class="bytes" aria-label="A record: key length, key, value length, then the value">
+      <div class="bytes" aria-label="A record with a short value: key length, key, value length, then two bytes of value">
         <div class="grp">
-          <div class="bytes">
-            <div class="byte k">01<small>key length</small></div>
-            <div class="byte k">a<small>key</small></div>
-          </div>
+          <div class="bytes"><div class="byte k">01<small>key length</small></div><div class="byte k">a<small>key</small></div></div>
           <div class="grplab key">key: kept as a String</div>
         </div>
         <div class="grp">
-          <div class="bytes"><div class="byte">06<small>value length</small></div></div>
-          <div class="grplab skip">not hashed</div>
+          <div class="bytes"><div class="byte">02<small>value length</small></div></div>
+          <div class="grplab skip">not part of it</div>
         </div>
         <div class="grp">
-          <div class="bytes">
-            <div class="byte h">01<small>length</small></div>
-            <div class="byte h">"9"<small>string</small></div>
-            <div class="byte h">4 bytes<small>expiry, if any</small></div>
-          </div>
-          <div class="grplab">value as stored: hashed</div>
+          <div class="bytes"><div class="byte h ex">01<small>length</small></div><div class="byte h ex">39<small>"9"</small></div></div>
+          <div class="grplab ex">value: 2 bytes</div>
         </div>
       </div>
       <span class="arr">→</span>
-      <div class="stepbox" style="--c:var(--find)">Hasher<small>combine(bytes: value)</small></div>
+      <div class="stepbox" style="--c:#5ee39b">copy the bytes<small>count 2 in the top byte</small></div>
       <span class="arr">→</span>
-      <div class="stepbox" style="--c:var(--find)">0x52f9…<small>value hash, UInt64</small></div>
+      <div class="stepbox" style="--c:#5ee39b">0x0200000000003901<small>fingerprint: exact</small></div>
       <span class="arr">→</span>
-      <div class="stepbox" style="--c:var(--mine)">"a" → 0x52f9…<small>key → value hash</small></div>
+      <div class="stepbox" style="--c:var(--mine)">"a" → 0x02…3901<small>key → fingerprint</small></div>
     </div>
+
+    <div class="pipe" style="margin-top:18px">
+      <div class="bytes" aria-label="A record with a long value: key length, key, value length, then thirteen bytes of value">
+        <div class="grp">
+          <div class="bytes"><div class="byte k">01<small>key length</small></div><div class="byte k">c<small>key</small></div></div>
+          <div class="grplab key">key: kept as a String</div>
+        </div>
+        <div class="grp">
+          <div class="bytes"><div class="byte">0D<small>value length</small></div></div>
+          <div class="grplab skip">not part of it</div>
+        </div>
+        <div class="grp">
+          <div class="bytes"><div class="byte h hs">0C<small>length</small></div><div class="byte h hs">"Hello, world"<small>12 bytes</small></div></div>
+          <div class="grplab hs">value: 13 bytes</div>
+        </div>
+      </div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:var(--ask)">Hasher<small>combine(bytes: value)</small></div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:var(--ask)">0x19d8…<small>fingerprint: a hash</small></div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:var(--mine)">"c" → 0x19d8…<small>key → fingerprint</small></div>
+    </div>
+
     <div class="pipe-notes">
-      <div><b>Bytes, not types.</b> The hash covers a value exactly as MMKV stores it, so it works the same for every value type. A different expiry counts as a different value.</div>
-      <div><b>Decrypted first.</b> In an encrypted store, B hashes the plaintext, so encrypting the same value differently doesn't look like a change.</div>
+      <div><b>Bytes, not types.</b> A fingerprint is made from a value exactly as MMKV stores it, so it works the same for every type. An expiry adds 4 bytes to the value, so a different expiry counts as a different value.</div>
+      <div><b>Most small values are exact.</b> Booleans, floats, integers from 0 up to 2<sup>49</sup>, and strings of up to 6 bytes fit in 7. A double takes 8 bytes and a negative integer 10, so those are hashed. An expiry adds 4 bytes, which leaves room for a boolean or a small integer.</div>
+      <div><b>Decrypted first.</b> In an encrypted store, B uses the plaintext, so encrypting the same value differently doesn't look like a change.</div>
       <div><b>Removed means gone.</b> A removal is a record with an empty value, and it takes the key out of the table.</div>
-      <div><b>Compared per key.</b> Two keys holding the same value have the same value hash. That doesn't matter: each value hash is only compared with the one its own key had before.</div>
-      <div><b>Hashed in one process.</b> Both value hashes in a comparison are computed by B, so <code>Hasher</code>'s per-process seed doesn't matter.</div>
+      <div><b>Compared per key.</b> Two keys holding the same value have the same fingerprint. That doesn't matter: each fingerprint is only compared with the one its own key had before.</div>
+      <div><b>Hashed in one process.</b> B makes both fingerprints in a comparison, so <code>Hasher</code>'s per-process seed doesn't matter.</div>
     </div>
   </div>
 
   <div class="card" style="margin-top:14px">
-    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:2px">How B keeps the value hashes current</div>
-    <p class="lede" style="margin:4px 0 4px">One table of keys and their value hashes, through a store's life. Each row is an event, and on the right is the table just after it.</p>
+    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:2px">How B keeps the fingerprints current</div>
+    <p class="lede" style="margin:4px 0 4px">One table of keys and their value fingerprints, through a store's life. Each row is an event, and on the right is the table just after it. <span class="fk ex">bytes</span> marks a short value kept exactly, and <span class="fk hs">hash</span> a long value's hash.</p>
     <div class="tl" id="tl"></div>
   </div>
 
   <div class="points">
     <div class="point"><b>Built under the shared file lock</b>The table is built from the index, which points into the mapped file. So B takes the shared lock and first checks that the meta file still describes what it loaded. If another process wrote in between, building waits: the operation that loads that write reports it as <code>.wholeStore(.externalChange)</code> and then builds the table.</div>
-    <div class="point"><b>Only while listening</b>A store that nobody subscribes to, or that only one process opens, keeps no table and pays nothing. A listening store pays, per key, the key's name as a <code>String</code> and its value hash as a <code>UInt64</code>.</div>
-    <div class="point"><b>A collision could hide a change</b>If a changed value hashed to the same 64 bits as the old one, a rewrite would leave that key out. In practice this is negligible. Appended keys are read straight from the records and never depend on value hashes.</div>
+    <div class="point"><b>Only while listening</b>A store that nobody subscribes to, or that only one process opens, keeps no table and pays nothing. A listening store pays, per key, the key's name as a <code>String</code> and its fingerprint as a <code>UInt64</code>.</div>
+    <div class="point"><b>Only long values can collide</b>Short values are compared exactly. If a changed long value hashed to the same 64 bits as the old one, a rewrite would leave that key out, a 1 in 2<sup>64</sup> chance. Appended keys are read straight from the records and never depend on fingerprints.</div>
   </div>
 </section>
 
@@ -458,10 +487,10 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
       <tbody>
         <tr><td>Sets <code>a</code> and removes <code>b</code></td><td><span class="tag ap">append</span>two new records</td><td class="out"><code>.externalKeys(["a", "b"])</code></td></tr>
         <tr><td>Sets <code>a</code> to the value it already had</td><td><span class="tag ap">append</span>a new record for <code>a</code><span class="why">Appended keys are reported without comparing values.</span></td><td class="out"><code>.externalKeys(["a"])</code></td></tr>
-        <tr><td>Sets <code>a</code>, and the file fills and is compacted</td><td><span class="tag rw">rewrite</span>only <code>a</code>'s value hash differs</td><td class="out"><code>.externalKeys(["a"])</code></td></tr>
-        <tr><td>Trims the file without changing a value</td><td><span class="tag rw">rewrite</span>every value hash matches</td><td class="out">no batch</td></tr>
+        <tr><td>Sets <code>a</code>, and the file fills and is compacted</td><td><span class="tag rw">rewrite</span>only <code>a</code>'s fingerprint differs</td><td class="out"><code>.externalKeys(["a"])</code></td></tr>
+        <tr><td>Trims the file without changing a value</td><td><span class="tag rw">rewrite</span>every fingerprint matches</td><td class="out">no batch</td></tr>
         <tr><td>Calls <code>removeAll()</code> on keys <code>b</code> and <code>a</code></td><td><span class="tag rw">rewrite</span>every key is gone</td><td class="out"><code>.externalKeys(["a", "b"])</code><span class="why">Keys that are gone come sorted.</span></td></tr>
-        <tr><td>Writes anything while this store has no value hashes</td><td><span class="tag wh">fallback</span>nothing to compare with</td><td class="out"><code>.wholeStore(.externalChange)</code></td></tr>
+        <tr><td>Writes anything while this store has no fingerprints</td><td><span class="tag wh">fallback</span>nothing to compare with</td><td class="out"><code>.wholeStore(.externalChange)</code></td></tr>
         <tr><td>Writes anything, and this store runs on the C++ engine</td><td><span class="tag wh">fallback</span>the C++ core only reports that something changed</td><td class="out"><code>.wholeStore(.externalChange)</code></td></tr>
       </tbody>
     </table>
@@ -474,23 +503,26 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
 <script>
 (function () {
   "use strict";
-  var H = { a1: "0x7c21…", b2: "0xe0b4…", c3: "0x19d8…", a9: "0x52f9…", d5: "0xa36e…", c4: "0xf10c…" };
+  function X(b) { return '<span class="fk ex">bytes</span>' + b; }
+  function Y(b) { return '<span class="fk hs">hash</span>' + b; }
+  var H = { a1: X("01 31"), b2: X("01 32"), c3: Y("0x19d8…"), a9: X("01 39"), d5: X("05"), c4: Y("0xf10c…") };
+  var C3 = '"Hello, world"', C4 = '"Hello, there"';
   function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
   function rec(k, v, who, extra) { var r = { k: k, v: v, who: who || "" }; for (var x in extra || {}) r[x] = extra[x]; return r; }
   var BADGE = { add: "added", upd: "updated", del: "removed", same: "same", diff: "differs" };
 
   // ---------- Step by step ----------
-  var base = [rec("a", '"1"'), rec("b", '"2"'), rec("c", '"3"')];
+  var base = [rec("a", '"1"'), rec("b", '"2"'), rec("c", C3)];
   var appended = base.concat([rec("a", '"9"', "a"), rec("b", null, "a", { rm: true })]);
   var appendedRead = base.concat([rec("a", '"9"', "a", { read: true }), rec("b", null, "a", { rm: true, read: true })]);
-  var withD = appended.concat([rec("d", '"5"', "b")]);
-  var rewritten = [rec("a", '"9"'), rec("c", '"4"', "a"), rec("d", '"5"')];
+  var withD = appended.concat([rec("d", "5", "b")]);
+  var rewritten = [rec("a", '"9"'), rec("c", C4, "a"), rec("d", "5")];
   var rewrittenRead = rewritten.map(function (r) { var c = Object.assign({}, r); c.read = true; return c; });
-  var t0 = [{ k: "a", h: H.a1, of: '"1"' }, { k: "b", h: H.b2, of: '"2"' }, { k: "c", h: H.c3, of: '"3"' }];
-  var t1 = [{ k: "a", h: H.a9, of: '"9"' }, { k: "c", h: H.c3, of: '"3"' }];
-  var t2 = t1.concat([{ k: "d", h: H.d5, of: '"5"' }]);
-  var m1 = { seq: 1, size: 15, crc: "0x3f1a…" }, m2 = { seq: 1, size: 23, crc: "0x8be0…" };
-  var m3 = { seq: 1, size: 28, crc: "0x41c7…" }, m4 = { seq: 2, size: 15, crc: "0x9d02…" };
+  var t0 = [{ k: "a", h: H.a1, of: '"1"' }, { k: "b", h: H.b2, of: '"2"' }, { k: "c", h: H.c3, of: C3 }];
+  var t1 = [{ k: "a", h: H.a9, of: '"9"' }, { k: "c", h: H.c3, of: C3 }];
+  var t2 = t1.concat([{ k: "d", h: H.d5, of: "5" }]);
+  var m1 = { seq: 1, size: 26, crc: "0x3f1a…" }, m2 = { seq: 1, size: 34, crc: "0x8be0…" };
+  var m3 = { seq: 1, size: 38, crc: "0x41c7…" }, m4 = { seq: 2, size: 25, crc: "0x9d02…" };
   var b1 = { from: "A", text: '.externalKeys(["a", "b"])' };
   var b2 = { from: "B", text: '.localKeys(["d"])' };
   var b3 = { from: "A", text: '.externalKeys(["c"])' };
@@ -498,7 +530,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
   var steps = [
     {
       title: "Two processes share a store",
-      text: "Process A writes the store, and it may run either core. Process B runs the Swift engine, and something in it is subscribed, so B keeps a table of each key's value hash: a hash of the value's stored bytes, looked up by the key's name. B has read the whole file, so what it loaded matches the meta file.",
+      text: "Process A writes the store, and it may run either core. Process B runs the Swift engine, and something in it is subscribed, so B keeps a table of each key's value fingerprint: the value's stored bytes themselves when there are at most seven, and a hash of them otherwise, looked up by the key's name. B has read the whole file, so what it loaded matches the meta file.",
       a: null, recs: base, mark: 3, meta: m1,
       b: { op: null, loaded: m1, table: t0 }, out: []
     },
@@ -517,17 +549,17 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     },
     {
       title: "B reads only the new bytes",
-      text: "This is MMKV's partial load. B reads from where it stopped (byte 15) to the new end (byte 23), and checks those bytes against the CRC. They match, so B's index now includes A's records.",
+      text: "This is MMKV's partial load. B reads from where it stopped (byte 26) to the new end (byte 34), and checks those bytes against the CRC. They match, so B's index now includes A's records.",
       a: null, recs: appendedRead, mark: 5, meta: m2,
       b: { op: 'store.value(forKey: "c")', loaded: m2, table: t0 }, out: []
     },
     {
       title: "B reads the new records' keys",
-      text: "The new records are exactly what A wrote, so their keys are the keys that changed: a and b. B updates their value hashes: a's becomes the hash of \"9\", and b, which no longer has a value, leaves the table. In an encrypted store, B starts decrypting at the byte where it stopped.",
+      text: "The new records are exactly what A wrote, so their keys are the keys that changed: a and b. B updates their fingerprints: a's becomes the bytes of \"9\", and b, which no longer has a value, leaves the table. In an encrypted store, B starts decrypting at the byte where it stopped.",
       a: null, recs: appendedRead, mark: 5, meta: m2,
       b: {
         op: 'store.value(forKey: "c")', loaded: m2,
-        table: [{ k: "a", h: H.a9, of: '"9"', st: "upd" }, { k: "b", h: H.b2, of: '"2"', st: "del" }, { k: "c", h: H.c3, of: '"3"' }],
+        table: [{ k: "a", h: H.a9, of: '"9"', st: "upd" }, { k: "b", h: H.b2, of: '"2"', st: "del" }, { k: "c", h: H.c3, of: C3 }],
         verdict: "Changed keys: <code>a</code>, <code>b</code>", vc: "var(--find)"
       }, out: []
     },
@@ -539,29 +571,29 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     },
     {
       title: "B writes a key of its own",
-      text: "B's own writes append records too. While B holds the exclusive file lock, and before the record is encrypted, B records the hash of d's new value, so the table stays current without rereading anything. Listeners receive this as a local change.",
+      text: "B's own writes append records too. While B holds the exclusive file lock, and before the record is encrypted, B records d's fingerprint, here the value's one byte itself, so the table stays current without rereading anything. Listeners receive this as a local change.",
       a: null, recs: withD, mark: 6, meta: m3, metaChg: ["size", "crc"],
       b: {
-        op: 'store.set("5", forKey: "d")', loaded: m3,
-        table: t1.concat([{ k: "d", h: H.d5, of: '"5"', st: "add" }])
+        op: 'store.set(5, forKey: "d")', loaded: m3,
+        table: t1.concat([{ k: "d", h: H.d5, of: "5", st: "add" }])
       }, out: [b1, b2], fresh: 1
     },
     {
       title: "A rewrites the whole file",
       text: "A sets c, but the file is full, so MMKV compacts it: it writes only each key's latest value into the file and starts a new sequence. The records B read are gone, so there is nothing left for B to scan.",
-      a: 'store.set("4", forKey: "c")\n<span class="cm">// the file is full: compact it</span>',
+      a: 'store.set("Hello, there", forKey: "c")\n<span class="cm">// the file is full: compact it</span>',
       recs: rewritten, mark: null, rewrote: true, meta: m4, metaChg: ["seq", "size", "crc"],
       b: { op: null, loaded: m3, table: t2 }, out: [b1, b2]
     },
     {
       title: "B sees a new sequence",
-      text: "At B's next check, the sequence has changed, so A rewrote the file. B does a full reload, as MMKV always does, but first it sets its value hashes aside.",
+      text: "At B's next check, the sequence has changed, so A rewrote the file. B does a full reload, as MMKV always does, but first it sets its fingerprints aside.",
       a: null, recs: rewritten, mark: null, rewrote: true, meta: m4,
-      b: { op: "store.checkForExternalChanges()", loaded: m3, cmp: m4, verdict: "New sequence: A rewrote the file. B reloads all of it.", vc: "var(--ask)", table: t2, tableLabel: "value hashes by key, set aside" }, out: [b1, b2]
+      b: { op: "store.checkForExternalChanges()", loaded: m3, cmp: m4, verdict: "New sequence: A rewrote the file. B reloads all of it.", vc: "var(--ask)", table: t2, tableLabel: "fingerprints by key, set aside" }, out: [b1, b2]
     },
     {
-      title: "B compares every value's hash",
-      text: "B hashes every value it just loaded and compares each one with the value hash the same key had before. The value hashes of a and d match, but c's differs, so c is the key A changed. A key that had a value hash before but has no value now would be reported too, after the others, sorted.",
+      title: "B compares every value's fingerprint",
+      text: "B fingerprints every value it just loaded and compares each one with the fingerprint the same key had before. a and d are short, so their fingerprints are their bytes, and they match exactly. c is long, so its fingerprints are hashes, and they differ, so c is the key A changed. A key that had a fingerprint before but has no value now would be reported too, after the others, sorted.",
       a: null, recs: rewrittenRead, mark: 3, rewrote: true, meta: m4,
       b: {
         op: "store.checkForExternalChanges()", loaded: m4, before: true,
@@ -571,9 +603,9 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     },
     {
       title: "The listener is told",
-      text: "Only c is reported. Had the compaction changed no value, B would deliver no batch at all. Without value hashes to compare against, the most B could report is .wholeStore(.externalChange).",
+      text: "Only c is reported. Had the compaction changed no value, B would deliver no batch at all. Without fingerprints to compare against, the most B could report is .wholeStore(.externalChange).",
       a: null, recs: rewritten, mark: 3, rewrote: true, meta: m4,
-      b: { op: null, loaded: m4, table: [{ k: "a", h: H.a9, of: '"9"' }, { k: "c", h: H.c4, of: '"4"' }, { k: "d", h: H.d5, of: '"5"' }] },
+      b: { op: null, loaded: m4, table: [{ k: "a", h: H.a9, of: '"9"' }, { k: "c", h: H.c4, of: C4 }, { k: "d", h: H.d5, of: "5" }] },
       out: [b1, b2, b3], fresh: 2
     }
   ];
@@ -596,13 +628,13 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
   function tableHTML(rows, before) {
     if (!rows.length) return '<div class="empty">empty</div>';
     var head = before
-      ? "<tr><th>key</th><th>value hash before</th><th>value hash now</th><th></th></tr>"
-      : "<tr><th>key</th><th>value hash</th><th>of value</th><th></th></tr>";
-    return '<table class="ht"><thead>' + head + "</thead><tbody>" + rows.map(function (r) {
+      ? "<tr><th>key</th><th>fingerprint before</th><th>fingerprint now</th><th></th></tr>"
+      : "<tr><th>key</th><th>fingerprint</th><th>of value</th><th></th></tr>";
+    return '<div class="htwrap"><table class="ht"><thead>' + head + "</thead><tbody>" + rows.map(function (r) {
       var badge = r.st ? '<span class="badge ' + r.st + '">' + BADGE[r.st] + "</span>" : "";
       var mid = before ? "<td>" + r.was + "</td><td>" + r.h + "</td>" : "<td>" + r.h + '</td><td class="of">' + esc(r.of) + "</td>";
       return '<tr class="' + (r.st || "") + '"><td>' + esc(r.k) + "</td>" + mid + '<td class="bd">' + badge + "</td></tr>";
-    }).join("") + "</tbody></table>";
+    }).join("") + "</tbody></table></div>";
   }
 
   var cur = 0;
@@ -643,7 +675,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     h += '<div class="sub">running</div>' + (b.op ? '<div class="action">' + esc(b.op) + "</div>" : '<div class="idle">between operations</div>');
     h += '<div class="sub">what B loaded' + (b.cmp ? ", against the meta file" : "") + "</div>" + metaHTML(b.loaded, null, b.cmp);
     if (b.verdict) h += '<div class="verdict" style="--c:' + b.vc + '">' + b.verdict + "</div>";
-    h += '<div class="sub">' + (b.tableLabel || "value hashes, by key") + "</div>" + tableHTML(b.table, b.before);
+    h += '<div class="sub">' + (b.tableLabel || "value fingerprints, by key") + "</div>" + tableHTML(b.table, b.before);
     el("st-b").innerHTML = h;
 
     el("st-out").innerHTML = s.out.length
@@ -662,7 +694,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
   var start = parseInt((location.hash.match(/^#step-(\d+)$/) || [])[1], 10);
   show(start ? start - 1 : 0);
 
-  // ---------- Hash table timeline ----------
+  // ---------- Fingerprint table timeline ----------
   var C = { A: "var(--writer)", B: "var(--mine)" };
   var ST = {
     off: ["not tracking", "var(--dim)"], empty: ["tracking, no table yet", "var(--mmkv)"],
@@ -670,16 +702,16 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
   };
   var events = [
     { who: "B", title: "Subscribes to the store", text: "The first subscription to a multi-process store turns tracking on. Before that, B keeps no table.", st: "empty", rows: [] },
-    { who: "B", title: "The subscribe call ends", text: "B takes the shared file lock, checks that the meta file still matches what it loaded, and hashes the value of every key in its index.", st: "current",
-      rows: [{ k: "a", h: H.a1, of: '"1"', st: "add" }, { k: "b", h: H.b2, of: '"2"', st: "add" }, { k: "c", h: H.c3, of: '"3"', st: "add" }] },
-    { who: "B", title: 'Sets d = "5"', text: "While B holds the exclusive file lock, and before the record is encrypted, B records the hash of d's value. Its own writes never make it reread the file.", st: "current",
-      rows: [{ k: "a", h: H.a1, of: '"1"' }, { k: "b", h: H.b2, of: '"2"' }, { k: "c", h: H.c3, of: '"3"' }, { k: "d", h: H.d5, of: '"5"', st: "add" }] },
-    { who: "A", title: 'Sets a = "9" and removes b', text: "At B's next operation, the partial load reads A's records. Each of those keys gets the hash of its new value, and the removed key leaves the table. Those keys are what B reports.", st: "current",
-      rows: [{ k: "a", h: H.a9, of: '"9"', st: "upd" }, { k: "b", h: H.b2, of: '"2"', st: "del" }, { k: "c", h: H.c3, of: '"3"' }, { k: "d", h: H.d5, of: '"5"' }] },
+    { who: "B", title: "The subscribe call ends", text: "B takes the shared file lock, checks that the meta file still matches what it loaded, and fingerprints the value of every key in its index.", st: "current",
+      rows: [{ k: "a", h: H.a1, of: '"1"', st: "add" }, { k: "b", h: H.b2, of: '"2"', st: "add" }, { k: "c", h: H.c3, of: C3, st: "add" }] },
+    { who: "B", title: "Sets d = 5", text: "While B holds the exclusive file lock, and before the record is encrypted, B records d's fingerprint. Its own writes never make it reread the file.", st: "current",
+      rows: [{ k: "a", h: H.a1, of: '"1"' }, { k: "b", h: H.b2, of: '"2"' }, { k: "c", h: H.c3, of: C3 }, { k: "d", h: H.d5, of: "5", st: "add" }] },
+    { who: "A", title: 'Sets a = "9" and removes b', text: "At B's next operation, the partial load reads A's records. Each of those keys gets its new value's fingerprint, and the removed key leaves the table. Those keys are what B reports.", st: "current",
+      rows: [{ k: "a", h: H.a9, of: '"9"', st: "upd" }, { k: "b", h: H.b2, of: '"2"', st: "del" }, { k: "c", h: H.c3, of: C3 }, { k: "d", h: H.d5, of: "5" }] },
     { who: "B", title: "Trims or compacts the file itself", text: "When B rewrites the file, it drops the table rather than patching it, since a rewrite can change any record's bytes. B's own rewrite is not reported as external.", st: "dropped", rows: [] },
     { who: "B", title: "That operation ends", text: "The table is built again from the index, under the shared lock, the same way as after subscribing.", st: "current",
-      rows: [{ k: "a", h: H.a9, of: '"9"', st: "add" }, { k: "c", h: H.c3, of: '"3"', st: "add" }, { k: "d", h: H.d5, of: '"5"', st: "add" }] },
-    { who: "A", title: 'Sets c = "4" and compacts', text: "At B's next operation, the full reload sets the old table aside, builds a new one, and compares the two. Only c differs, so only c is reported. The new table replaces the old one.", st: "current", before: true,
+      rows: [{ k: "a", h: H.a9, of: '"9"', st: "add" }, { k: "c", h: H.c3, of: C3, st: "add" }, { k: "d", h: H.d5, of: "5", st: "add" }] },
+    { who: "A", title: 'Sets c = "Hello, there" and compacts', text: "At B's next operation, the full reload sets the old table aside, builds a new one, and compares the two. Only c differs, so only c is reported. The new table replaces the old one.", st: "current", before: true,
       rows: [{ k: "a", was: H.a9, h: H.a9, st: "same" }, { k: "c", was: H.c3, h: H.c4, st: "diff" }, { k: "d", was: H.d5, h: H.d5, st: "same" }] },
     { who: "B", title: "Closes, or releases its memory", text: "Tracking turns off and the table is freed. The next subscription starts again from the first row.", st: "off", rows: [] }
   ];
