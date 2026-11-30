@@ -1132,16 +1132,13 @@ either way. The trait does not need the `Foundation` trait.
 
 Other languages can use the package through a C interface. The `SwiftMMKVC` product implements
 the functions that [`swiftmmkv.h`](Sources/CSwiftMMKV/include/swiftmmkv.h) declares, and the
-header documents each of them. `SwiftMMKVCDynamic` is the same interface as a shared library,
-for a language that loads it at run time.
-
-[`python`](python) holds a binding for Python that is built on it, and
-[`BINDINGS.md`](BINDINGS.md) says what a binding in another language provides.
+header documents each of them.
 
 A binding in another language uses the same interface as one library.
 [`Scripts/build-c-library.sh`](Scripts/build-c-library.sh) builds it as a shared library to load
 at run time, or with `--static` as a static library to link into the binding's own binary.
-[`BINDINGS.md`](BINDINGS.md) says what a binding provides.
+[`BINDINGS.md`](BINDINGS.md) says what a binding provides, and [`python`](python) holds the
+binding for Python.
 
 ```c
 #include "swiftmmkv.h"

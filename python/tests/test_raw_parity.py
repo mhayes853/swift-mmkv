@@ -4,7 +4,6 @@ the header gives them. These fail when the header gains something the raw layer 
 from __future__ import annotations
 
 import ctypes
-import os
 import re
 from ctypes import POINTER, c_bool, c_char_p, c_size_t, c_void_p
 from pathlib import Path
@@ -14,10 +13,7 @@ import pytest
 
 from swiftmmkv import _raw
 
-HEADER = Path(
-    os.environ.get("SWIFTMMKV_HEADER")
-    or Path(__file__).resolve().parents[2] / "Sources" / "CSwiftMMKV" / "include" / "swiftmmkv.h"
-)
+HEADER = Path(__file__).parents[2] / "Sources" / "CSwiftMMKV" / "include" / "swiftmmkv.h"
 
 #: The types the header only ever passes by pointer.
 OPAQUE = {"swiftmmkv_configuration", "swiftmmkv_store", "swiftmmkv_subscription"}

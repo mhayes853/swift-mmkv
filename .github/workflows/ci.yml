@@ -138,10 +138,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install zlib, and what uv and auditwheel need
+      # zlib is for the MMKV core, and binutils for the script that builds the C library.
+      - name: Install zlib, binutils, and what uv needs
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends zlib1g-dev curl ca-certificates binutils patchelf
+          apt-get install -y --no-install-recommends zlib1g-dev binutils curl ca-certificates
 
       - uses: astral-sh/setup-uv@v6
 
@@ -151,20 +152,10 @@ jobs:
       - name: Write stores from Swift for Python to read
         run: swift test --filter BindingInteropTests
 
-      # The build hook builds the SwiftMMKVCDynamic product and puts it in the wheel.
+      # The build hook builds the library with Scripts/build-c-library.sh, and puts it in the
+      # wheel.
       - name: Build the wheel
         run: uv build --wheel python --out-dir dist
-
-      # A user installs the wheel and nothing else, so the library in it must carry the Swift
-      # runtime. auditwheel also names the oldest glibc the wheel runs on in its tag.
-      - name: Check the wheel needs nothing but the system's libraries
-        run: |
-          uvx auditwheel repair dist/*.whl --wheel-dir wheelhouse
-          ldd python/src/swiftmmkv/_lib/libswiftmmkv.so
-          if ldd python/src/swiftmmkv/_lib/libswiftmmkv.so | grep -i swift; then
-            echo "The library needs a Swift runtime that the wheel does not carry." >&2
-            exit 1
-          fi
 
       - name: Check types and style
         working-directory: python
@@ -178,9 +169,7 @@ jobs:
         working-directory: python
         run: |
           for python in 3.12 3.13 3.14 3.14t; do
-            uv venv --python "$python" "$RUNNER_TEMP/venv-$python"
-            uv pip install --python "$RUNNER_TEMP/venv-$python" ../wheelhouse/*.whl pytest
-            "$RUNNER_TEMP/venv-$python/bin/python" -m pytest
+            uv run --no-project --python "$python" --with ../dist/*.whl --with pytest pytest
           done
 
       - name: Read the stores Python wrote from Swift
@@ -191,10 +180,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: python-wheel-linux
-          path: wheelhouse/*.whl
+          path: dist/*.whl
           if-no-files-found: error
 
-  # The wheel on a machine that has never had Swift on it.
+  # The wheel on a machine that has never had Swift on it, which is what a user has.
   python-wheel-linux:
     name: Python wheel (Linux without Swift)
     needs: python-linux
@@ -206,7 +195,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: python-wheel-linux
-          path: wheelhouse
+          path: dist
 
       - name: Install what uv needs
         run: |
@@ -217,10 +206,7 @@ jobs:
 
       - name: Test the wheel
         working-directory: python
-        run: |
-          uv venv --python 3.12 "$RUNNER_TEMP/venv"
-          uv pip install --python "$RUNNER_TEMP/venv" ../wheelhouse/*.whl pytest
-          "$RUNNER_TEMP/venv/bin/python" -m pytest
+        run: uv run --no-project --python 3.12 --with ../dist/*.whl --with pytest pytest
 
   python-macos:
     name: Python (macOS)
@@ -245,7 +231,7 @@ jobs:
 
       # macOS has the Swift runtime, so the library may use what is in /usr/lib and nothing
       # that only a machine with Xcode has.
-      - name: Check the wheel needs nothing but the system's libraries
+      - name: Check the library needs nothing but the system's libraries
         run: |
           library=python/src/swiftmmkv/_lib/libswiftmmkv.dylib
           otool -L "$library"
@@ -258,9 +244,7 @@ jobs:
         working-directory: python
         run: |
           for python in 3.12 3.13 3.14 3.14t; do
-            uv venv --python "$python" "$RUNNER_TEMP/venv-$python"
-            uv pip install --python "$RUNNER_TEMP/venv-$python" ../dist/*.whl pytest
-            "$RUNNER_TEMP/venv-$python/bin/python" -m pytest
+            uv run --no-project --python "$python" --with ../dist/*.whl --with pytest pytest
           done
 
       - name: Read the stores Python wrote from Swift

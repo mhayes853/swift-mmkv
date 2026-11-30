@@ -32,30 +32,23 @@ uv pip install ./python  # or with uv
 ```
 
 The build needs a Swift 6.3 toolchain on `PATH`, and zlib's headers, which MMKV computes its
-checksums with (`zlib1g-dev` on Debian and Ubuntu). The build hook builds the
-`SwiftMMKVCDynamic` product of the Swift package and puts the library inside the package. On
-Linux the library carries the Swift runtime, so the installed package needs no Swift toolchain;
-macOS provides its own runtime. `uv build --wheel python` makes a wheel that installs on another
-machine of the same platform. The wheel holds no extension module, so one wheel serves every
-version of Python the package supports, which is 3.12 or later. On macOS it is tagged for macOS
-13 or later, the oldest the Swift package supports.
+checksums with (`zlib1g-dev` on Debian and Ubuntu). The build hook runs
+[`Scripts/build-c-library.sh`](../Scripts/build-c-library.sh), which builds the library every
+binding of the Swift package loads, and puts the library inside the package. On Linux the
+library carries the Swift runtime, so the installed package needs no Swift toolchain; macOS
+provides its own runtime.
+
+`uv build --wheel python` makes a wheel that installs on another machine of the same platform.
+The wheel holds no extension module, so one wheel serves every version of Python the package
+supports, which is 3.12 or later. On Linux it is tagged for the C library of the machine that
+built it or a later one, and on macOS for macOS 13 or later, the oldest the Swift package
+supports.
 
 | Platform | Python | Status |
 | --- | --- | --- |
 | Linux, x86-64 | 3.12, 3.13, 3.14, free-threaded 3.14 | Built and tested |
 | macOS, arm64 | 3.12, 3.13, 3.14, free-threaded 3.14 | Built and tested |
 | Windows | | Not supported: the vendored MMKV core has no Windows sources |
-
-Two environment variables change which library is used:
-
-- `SWIFTMMKV_PREBUILT_LIBRARY`, at build time, names a library that is already built. It is put
-  in the package as it is, and no Swift is built.
-- `SWIFTMMKV_LIBRARY`, at run time, names a library to load in place of the one in the package.
-
-```sh
-SWIFTMMKV_PREBUILT_LIBRARY=/path/to/libSwiftMMKVCDynamic.so pip install ./python
-SWIFTMMKV_LIBRARY=/path/to/libSwiftMMKVCDynamic.so python app.py
-```
 
 The package checks the version of the library's interface when it is imported, and raises
 `ImportError` if the library was built for another version.
@@ -976,8 +969,8 @@ uv run python hatch_build.py  # rebuilds the library into src/swiftmmkv/_lib
 ```
 
 `uv sync` installs the package in editable form, which loads the library from
-`src/swiftmmkv/_lib`. `python hatch_build.py` builds the library there; run it again after a
-change to the Swift package. `uvx mypy` checks the types, and `uvx ruff check` and
+`src/swiftmmkv/_lib`. `python hatch_build.py` builds the library there, with
+`Scripts/build-c-library.sh`; run it again after a change to the Swift package. `uvx mypy` checks the types, and `uvx ruff check` and
 `uvx ruff format --check` the style, as the CI job does. The tests that read
 stores the Swift tests wrote run only when `SWIFTMMKV_INTEROP_DIRECTORY` names the directory
 those tests wrote to, as the CI job does.

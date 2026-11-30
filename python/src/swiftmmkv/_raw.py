@@ -17,7 +17,6 @@ Conventions, which are the header's:
 from __future__ import annotations
 
 import ctypes
-import os
 import sys
 from collections.abc import Callable, Iterable
 from ctypes import (
@@ -140,27 +139,17 @@ swiftmmkv_integrity_failure_callback = CFUNCTYPE(
 # MARK: - The library
 
 
-def _library_path() -> str:
-    """Where the library is: `SWIFTMMKV_LIBRARY` if it is set, and inside the package if not."""
-    override = os.environ.get("SWIFTMMKV_LIBRARY")
-    if override:
-        return override
-    name = "libswiftmmkv.dylib" if sys.platform == "darwin" else "libswiftmmkv.so"
-    path = Path(__file__).parent / "_lib" / name
-    if not path.is_file():
-        raise ImportError(
-            f"swiftmmkv has no library at {path}. In a checkout, build it with "
-            "`python hatch_build.py`, or set SWIFTMMKV_LIBRARY to the path of one."
-        )
-    return str(path)
-
+_NAME = "libswiftmmkv.dylib" if sys.platform == "darwin" else "libswiftmmkv.so"
 
 try:
     # `CDLL` gives up the interpreter lock for the length of each call, and a callback takes
     # it back before it runs.
-    lib = ctypes.CDLL(_library_path())
+    lib = ctypes.CDLL(str(Path(__file__).parent / "_lib" / _NAME))
 except OSError as error:
-    raise ImportError(f"swiftmmkv could not load its library: {error}") from error
+    raise ImportError(
+        f"swiftmmkv could not load its library: {error}. In a checkout, build it with "
+        "`python hatch_build.py`."
+    ) from error
 
 
 def _bind(name: str, restype: Any, *argtypes: Any) -> Any:
@@ -393,8 +382,10 @@ swiftmmkv_store_with_exclusive_lock = _bind(
     c_void_p,
     swiftmmkv_locked_callback,
 )
-swiftmmkv_store_lock_exclusive = _bind("swiftmmkv_store_lock_exclusive", None, swiftmmkv_store)
-swiftmmkv_store_unlock_exclusive = _bind("swiftmmkv_store_unlock_exclusive", None, swiftmmkv_store)
+swiftmmkv_store_lock_exclusive = _bind("swiftmmkv_store_lock_exclusive", c_bool, swiftmmkv_store)
+swiftmmkv_store_unlock_exclusive = _bind(
+    "swiftmmkv_store_unlock_exclusive", c_bool, swiftmmkv_store
+)
 
 # MARK: - Changes
 

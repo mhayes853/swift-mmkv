@@ -14,10 +14,7 @@ import pytest
 import swiftmmkv
 from swiftmmkv import Configuration, Directory, Encryption, MMKVError, Mode, Status, Store, _raw
 
-HEADER = Path(
-    os.environ.get("SWIFTMMKV_HEADER")
-    or Path(__file__).resolve().parents[2] / "Sources" / "CSwiftMMKV" / "include" / "swiftmmkv.h"
-)
+HEADER = Path(__file__).parents[2] / "Sources" / "CSwiftMMKV" / "include" / "swiftmmkv.h"
 
 
 def header_statuses() -> dict[str, int]:
