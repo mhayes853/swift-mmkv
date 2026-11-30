@@ -9,7 +9,11 @@ final class MMKVStoreState: Sendable {
 
   private struct Registrations: Sendable {
     var nextIdentifier: UInt64 = 0
-    var listeners = [UInt64: Listener]()
+    var listeners = [UInt64: Listener]() {
+      didSet { self.listenerList = Array(self.listeners.values) }
+    }
+    /// The listeners, kept as an array so that telling them copies nothing.
+    private(set) var listenerList = [Listener]()
     /// The changes held back while the store is locked, and the external changes the engine
     /// noticed during an operation that has not yet delivered them.
     var pending = ChangeQueue()
@@ -69,26 +73,18 @@ final class MMKVStoreState: Sendable {
   /// Tells listeners about what was held back, if nothing is being deferred, and then about
   /// `kind`. While changes are being deferred, `kind` is held back with the rest.
   private func notify(_ kind: MMKVStore.ChangeBatch.Kind) {
-    let delivery: ([MMKVStore.ChangeBatch.Kind], [Listener])? = self.registrations.withLock {
-      registrations in
+    let delivery: Delivery = self.registrations.withLock { registrations in
       guard registrations.deferralDepth == 0 else {
         registrations.pending.add(kind)
-        return nil
+        return .nothing
       }
       guard !registrations.listeners.isEmpty else {
         registrations.pending = ChangeQueue()
-        return nil
+        return .nothing
       }
-      return (
-        registrations.pending.removeAll() + [kind], Array(registrations.listeners.values)
-      )
+      return .batches(registrations.pending.removeAll(), then: kind, registrations.listenerList)
     }
-    guard let (kinds, listeners) = delivery else { return }
-    for kind in kinds {
-      for listener in listeners {
-        listener(kind)
-      }
-    }
+    delivery.deliver()
   }
 
   /// Tells listeners that the store is closed, for the last time, and forgets them along with
@@ -99,25 +95,20 @@ final class MMKVStoreState: Sendable {
         registrations.listeners = [:]
         registrations.pending = ChangeQueue()
       }
-      return Array(registrations.listeners.values)
+      return registrations.listenerList
     }
     for listener in listeners {
       listener(.wholeStore(.closed))
     }
   }
 
-  /// Records that the engine saw another process change the store's file: `keys` if it could
-  /// tell which, and otherwise any key. Called with the engine's locks held, so listeners are
-  /// told later, by ``deliverChanges(afterWritingTo:)``.
-  private func markExternalChange(keys: [String]?) {
+  /// Records that the engine saw another process change the store's file, as `change`: the
+  /// keys if it could tell which, and otherwise a change to any key. Called with the engine's
+  /// locks held, so listeners are told later, by ``deliverChanges(afterWritingTo:)``.
+  private func markExternalChange(_ change: MMKVStore.ChangeBatch.Kind) {
     self.registrations.withLock { registrations in
       guard !registrations.listeners.isEmpty else { return }
-      if let keys {
-        guard !keys.isEmpty else { return }
-        registrations.pending.add(.externalKeys(keys))
-      } else {
-        registrations.pending.add(.wholeStore(.externalChange))
-      }
+      registrations.pending.add(change)
     }
   }
 
@@ -146,38 +137,36 @@ final class MMKVStoreState: Sendable {
       }
       guard !registrations.pending.isEmpty else {
         guard let key, !registrations.listeners.isEmpty else { return .nothing }
-        return .write(key, Array(registrations.listeners.values))
+        return .batches([], then: .localKeys([key]), registrations.listenerList)
       }
-      return .heldBack(registrations.pending.removeAll(), Array(registrations.listeners.values))
+      return .batches(registrations.pending.removeAll(), then: nil, registrations.listenerList)
     }
-    switch delivery {
-    case .nothing:
-      return
-    case .write(let key, let listeners):
-      for listener in listeners {
-        listener(.localKeys([key]))
-      }
-    case .heldBack(let kinds, let listeners):
+    delivery.deliver()
+    // After what was held back, the write is an operation of its own, and the listeners may
+    // have changed while they were told about the rest.
+    if case .batches(_, then: nil, _) = delivery, let key {
+      self.notify(key: key)
+    }
+  }
+
+  /// What to tell listeners, found with the registrations locked and told once they are not.
+  private enum Delivery {
+    case nothing
+    /// `kinds` and then `last`, each to every one of `listeners`.
+    case batches([MMKVStore.ChangeBatch.Kind], then: MMKVStore.ChangeBatch.Kind?, [Listener])
+
+    func deliver() {
+      guard case .batches(let kinds, let last, let listeners) = self else { return }
       for kind in kinds {
         for listener in listeners {
           listener(kind)
         }
       }
-      // The write is an operation of its own, and the listeners may have changed while they
-      // were told about what was held back.
-      if let key {
-        self.notify(key: key)
+      guard let last else { return }
+      for listener in listeners {
+        listener(last)
       }
     }
-  }
-
-  /// What ``deliverChanges(afterWritingTo:)`` found to tell listeners.
-  private enum Delivery {
-    case nothing
-    /// Only the write to a key, as nothing was held back.
-    case write(String, [Listener])
-    /// The changes that were held back, which are told before the write.
-    case heldBack([MMKVStore.ChangeBatch.Kind], [Listener])
   }
 }
 
@@ -213,11 +202,10 @@ extension MMKVStoreState {
     Self.all.withLock { $0[instance] }
   }
 
-  /// Records an external change to the engine instance `instance`: to `keys`, or, when they
-  /// are `nil`, to keys the engine could not identify.
-  static func markExternalChange(instance: UInt, keys: [String]?) {
+  /// Records an external change to the engine instance `instance`.
+  static func markExternalChange(instance: UInt, _ change: MMKVStore.ChangeBatch.Kind) {
     let state = Self.all.withLock { $0[instance] }
-    state?.markExternalChange(keys: keys)
+    state?.markExternalChange(change)
   }
 
   /// Records an external change to every instance of a store with the identifier `id`. The C++
@@ -228,7 +216,7 @@ extension MMKVStoreState {
       states.values.filter { $0.id.rawValue == id }
     }
     for state in states {
-      state.markExternalChange(keys: nil)
+      state.markExternalChange(.wholeStore(.externalChange))
     }
   }
 }

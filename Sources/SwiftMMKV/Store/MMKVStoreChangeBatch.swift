@@ -118,7 +118,7 @@ extension MMKVStore.ChangeBatch {
   /// Whether this batch may have changed the value of `key`: it names `key`, or it is a
   /// whole-store change.
   public func hasChangeCandidate(forKey key: String) -> Bool {
-    self.kind.hasChangeCandidate(forKey: key)
+    self.kind.hasChangeCandidate(where: { $0 == key })
   }
 
   /// Whether this batch may have changed the value of `prefix` or of any key under it: it
@@ -127,28 +127,24 @@ extension MMKVStore.ChangeBatch {
   /// A key is under `prefix` when it starts with `prefix` and `separator`, as for
   /// ``MMKVStore/subscribe(underKey:separator:_:)``. An empty `prefix` has every key under it.
   public func hasChangeCandidates(underKey prefix: String, separator: String = ".") -> Bool {
-    self.kind.hasChangeCandidates(underKey: prefix, separator: separator)
+    let names = KeyNames(separator: separator)
+    return self.kind.hasChangeCandidate(where: { names.isAtOrUnder($0, prefix) })
   }
 }
 
 extension MMKVStore.ChangeBatch.Kind {
-  /// ``MMKVStore/ChangeBatch/hasChangeCandidate(forKey:)``, for the C interface.
-  package func hasChangeCandidate(forKey key: String) -> Bool {
-    self.hasChangeCandidate(where: { $0 == key })
-  }
-
-  /// ``MMKVStore/ChangeBatch/hasChangeCandidates(underKey:separator:)``, for the C interface.
-  package func hasChangeCandidates(underKey prefix: String, separator: String) -> Bool {
-    let names = KeyNames(separator: separator)
-    return self.hasChangeCandidate(where: { names.isAtOrUnder($0, prefix) })
+  /// The keys the change names, which a whole-store change does not.
+  package var keys: [String] {
+    switch self {
+    case .localKeys(let keys), .externalKeys(let keys): keys
+    case .wholeStore: []
+    }
   }
 
   /// Whether the change names a key that satisfies `isCandidate`, or is a whole-store change.
   func hasChangeCandidate(where isCandidate: (String) -> Bool) -> Bool {
-    switch self {
-    case .localKeys(let keys), .externalKeys(let keys): keys.contains(where: isCandidate)
-    case .wholeStore: true
-    }
+    if case .wholeStore = self { return true }
+    return self.keys.contains(where: isCandidate)
   }
 
   /// The change with only the keys that satisfy `isIncluded`, or `nil` if it names keys and

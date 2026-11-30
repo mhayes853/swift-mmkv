@@ -585,7 +585,9 @@ extension StoreState {
       needsFullWrite = true
     }
     if increaseSequence {
-      self.invalidateChangeTracker()
+      // This instance rewrote the file, which can change any record's bytes, so the
+      // fingerprints are built again at the end of the operation.
+      self.changeTracker = nil
       self.metaInfo.sequence &+= 1
       self.metaInfo.lastActualSize = UInt32(truncatingIfNeeded: size)
       self.metaInfo.lastCRCDigest = crcDigest

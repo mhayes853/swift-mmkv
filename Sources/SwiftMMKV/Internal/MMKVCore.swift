@@ -200,12 +200,19 @@ extension MMKVCore {
     self.perform { $0.checkContentChanged() }
   }
 
-  /// Starts reporting which keys another process changes, which a store does once something
-  /// listens to it. A suspended store starts at its next operation once it is resumed.
+  /// Adds `listener`, after starting to report which keys another process changes, which a
+  /// store does once something listens to it.
+  func subscribe(_ listener: @escaping MMKVStoreState.Listener) -> MMKVSubscription {
+    self.trackChangedKeys()
+    return self.state.subscribe(listener)
+  }
+
+  /// Starts reporting which keys another process changes. A suspended store starts at its next
+  /// operation once it is resumed.
   ///
   /// Loading the store can notice another process's changes, which the listeners it already has
   /// are told about straight away.
-  func trackChangedKeys() {
+  private func trackChangedKeys() {
     guard self.perform({ $0.trackChangedKeys(loading: true) }) == nil else {
       self.operationDidFinish()
       return

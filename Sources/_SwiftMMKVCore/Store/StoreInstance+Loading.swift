@@ -95,10 +95,7 @@ extension StoreState {
   /// - Returns: Whether it loaded again, which leaves nothing more for the caller to do.
   private mutating func reloadIfChangedWhileUpgradingLock() -> Bool {
     guard self.isMultiProcess, self.metaFile.isFileValid else { return false }
-    let metaInfo = MetaInfo.Summary(reading: self.metaFile.memory!)
-    if self.metaInfo.sequence == metaInfo.sequence && self.metaInfo.crcDigest == metaInfo.crcDigest
-      && self.metaInfo.actualSize == metaInfo.actualSize
-    {
+    if MetaInfo.Summary(reading: self.metaFile.memory!).describes(self.metaInfo) {
       return false
     }
     self.dic.removeAll()
@@ -158,8 +155,6 @@ extension StoreState {
       self.lockProcess(.shared)
       defer { self.unlockProcess(.shared) }
       self.needLoadFromFile = false
-      // What changed while nothing was loaded is not reported, so the fingerprints start again.
-      self.changeTracker = nil
       self.loadFromFile()
       return
     }
@@ -170,10 +165,9 @@ extension StoreState {
     if self.metaInfo.sequence != metaInfo.sequence {
       // Another process rewrote the file.
       let tracker = self.changeTracker
-      self.changeTracker = nil
       self.clearMemoryCache()
       self.loadFromFile()
-      self.notifyContentChanged(tracker.map { .keys(self.trackRewrite(from: $0)) } ?? .unknown)
+      self.notifyContentChanged(self.trackRewrite(from: tracker))
       return
     }
     if self.metaInfo.crcDigest != metaInfo.crcDigest
@@ -183,11 +177,10 @@ extension StoreState {
       let position = self.actualSize
       let tracker = self.changeTracker
       if self.partialLoadFromFile() {
-        let keys = self.trackAppendedRecords(from: position)
-        self.notifyContentChanged(keys.map { .keys($0) } ?? .unknown)
+        self.notifyContentChanged(self.trackAppendedRecords(from: position))
       } else {
         // The appended data did not match its checksum, and everything was loaded again.
-        self.notifyContentChanged(tracker.map { .keys(self.trackRewrite(from: $0)) } ?? .unknown)
+        self.notifyContentChanged(self.trackRewrite(from: tracker))
       }
     }
     if checkingFileSize {
@@ -215,6 +208,9 @@ extension StoreState {
   /// Forgets the index and unmaps the data file, so that the next operation loads again
   /// (`clearMemoryCache`).
   mutating func clearMemoryCache(keepSpace: Bool = false) {
+    // What changes while nothing is loaded is not reported, so the fingerprints start again once
+    // the file is loaded. A caller that compares with them takes them first.
+    self.changeTracker = nil
     guard !self.needLoadFromFile else { return }
     self.needLoadFromFile = true
     self.hasFullWriteback = false

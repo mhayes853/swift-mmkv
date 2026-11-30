@@ -749,10 +749,7 @@ extension StoreInstance {
   /// Lets go of the in-memory copy of the contents and of the mapping of the data file, so that
   /// the next operation loads the file again (`clearMemoryCache`).
   package func clearMemoryCache() {
-    self.withState { state in
-      state.clearMemoryCache()
-      state.changeTracker = nil
-    }
+    self.withState { $0.clearMemoryCache() }
   }
 
   /// Removes every key, shrinking the file back to the expected capacity unless `keepSpace`

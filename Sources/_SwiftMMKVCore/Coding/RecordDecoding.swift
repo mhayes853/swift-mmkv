@@ -147,6 +147,7 @@ package enum RecordDecoding {
       var input = try Self.input(data, from: position)
       while !input.isAtEnd {
         let keyRange = try input.readLengthDelimited()
+        guard keyRange.count <= keySizeLimit else { throw .entryTooLarge }
         guard !keyRange.isEmpty else { continue }
         _ = try input.readLengthDelimited()
         body(input.bytes(in: keyRange))

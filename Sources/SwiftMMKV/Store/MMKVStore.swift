@@ -509,8 +509,7 @@ extension MMKVStore {
   public func subscribe(
     _ onChange: @escaping @Sendable (ChangeBatch) -> Void
   ) -> MMKVSubscription {
-    self.core.trackChangedKeys()
-    return self.core.state.subscribe { kind in
+    return self.core.subscribe { kind in
       onChange(ChangeBatch(store: self, kind: kind))
     }
   }
@@ -529,8 +528,7 @@ extension MMKVStore {
     forKey key: String,
     _ onChange: @escaping @Sendable (ChangeBatch) -> Void
   ) -> MMKVSubscription {
-    self.core.trackChangedKeys()
-    return self.core.state.subscribe { kind in
+    return self.core.subscribe { kind in
       guard let kind = kind.narrowed(to: { $0 == key }) else { return }
       onChange(ChangeBatch(store: self, kind: kind))
     }
@@ -568,8 +566,7 @@ extension MMKVStore {
     _ onChange: @escaping @Sendable (ChangeBatch) -> Void
   ) -> MMKVSubscription {
     let names = KeyNames(separator: separator)
-    self.core.trackChangedKeys()
-    return self.core.state.subscribe { kind in
+    return self.core.subscribe { kind in
       guard let kind = kind.narrowed(to: { names.isAtOrUnder($0, prefix) }) else { return }
       onChange(ChangeBatch(store: self, kind: kind))
     }

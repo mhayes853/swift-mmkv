@@ -204,10 +204,7 @@ extension MMKVStore.ChangeBatch {
 
   /// The keys the batch names, whatever its kind.
   var keys: [String] {
-    switch self.kind {
-    case .localKeys(let keys), .externalKeys(let keys): keys
-    case .wholeStore: []
-    }
+    self.kind.keys
   }
 }
 

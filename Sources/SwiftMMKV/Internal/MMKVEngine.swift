@@ -4,7 +4,7 @@
 /// An engine is one open instance of a store. Every read and write here is a single operation on
 /// that instance; nothing notifies listeners, which is left to ``MMKVStore``. An engine reports a
 /// change it notices in the store's file, made by another process or another copy of MMKV, with
-/// ``MMKVStoreState/markExternalChange(instance:keys:)`` or
+/// ``MMKVStoreState/markExternalChange(instance:_:)`` or
 /// ``MMKVStoreState/markExternalChange(id:)`` while it holds its locks.
 protocol MMKVEngine: Sendable {
   /// Identifies the underlying instance. Two engines over the same instance have the same value,

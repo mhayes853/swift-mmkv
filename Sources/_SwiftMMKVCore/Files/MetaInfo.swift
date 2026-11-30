@@ -65,6 +65,13 @@ package struct MetaInfo: Equatable, Sendable {
       self.sequence = loadWord(memory, 8)
       self.actualSize = loadWord(memory, 28)
     }
+
+    /// Whether `metaInfo`, as an instance last loaded it, still describes the file: no process
+    /// has written to it since.
+    package func describes(_ metaInfo: MetaInfo) -> Bool {
+      self.sequence == metaInfo.sequence && self.crcDigest == metaInfo.crcDigest
+        && self.actualSize == metaInfo.actualSize
+    }
   }
 
   package func hasFlag(_ flag: UInt64) -> Bool {

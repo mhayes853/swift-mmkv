@@ -35,8 +35,10 @@ struct SwiftEngine: MMKVEngine {
     let instance = self.instance
     store.setContentChangedHandler { change in
       switch change {
-      case .keys(let keys): MMKVStoreState.markExternalChange(instance: instance, keys: keys)
-      case .unknown: MMKVStoreState.markExternalChange(instance: instance, keys: nil)
+      case .keys(let keys):
+        MMKVStoreState.markExternalChange(instance: instance, .externalKeys(keys))
+      case .unknown:
+        MMKVStoreState.markExternalChange(instance: instance, .wholeStore(.externalChange))
       }
     }
   }

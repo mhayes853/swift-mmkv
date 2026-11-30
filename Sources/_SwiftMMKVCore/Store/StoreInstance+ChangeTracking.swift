@@ -5,8 +5,9 @@
 // or removed, and they are read straight from the file. When it rewrites the whole file, as a
 // compaction does, the records this instance knew are gone, so it compares the value of each key
 // with the one it last saw. For that it keeps a fingerprint of every value, which it updates as it
-// appends records of its own. The fingerprints are only kept while something listens to a
-// multi-process store, since nothing else asks what changed.
+// appends records of its own. The fingerprints are only kept once something listens to a
+// multi-process store, since nothing else asks what changed, and until the instance lets go of
+// its memory.
 //
 // Nothing here is written to the files, so any process may change the store, whichever core it
 // runs.
@@ -68,62 +69,47 @@ struct ChangeTracker {
 }
 
 extension StoreState {
-  // MARK: - Turning tracking on and off
+  // MARK: - Building
 
-  /// Whether the fingerprints are kept, which only a multi-process store needs.
-  var keepsChangeTracker: Bool {
-    self.tracksChangedKeys && self.isMultiProcess
-  }
-
-  /// Builds the fingerprints, unless they are already built, nothing loaded, or another process changed
-  /// the file since this instance last read it. Called at the end of each operation.
+  /// Builds the fingerprints, unless they are already built, nothing loaded, or another process
+  /// changed the file since this instance last read it. Called at the end of each operation.
   ///
-  /// The fingerprints are built from the index, whose keys and values are read from the file, so this
-  /// takes the shared file lock and checks that the metadata still describes what this instance
-  /// loaded. If it does not, the fingerprints are built at the end of the operation that loads the
-  /// change, which reports it as a change to any key.
+  /// The fingerprints are built from the index, whose keys and values are read from the file,
+  /// so this takes the shared file lock and checks that the metadata still describes what this
+  /// instance loaded. If it does not, the fingerprints are built at the end of the operation
+  /// that loads the change, which reports it as a change to any key.
   mutating func buildChangeTrackerIfNeeded() {
-    guard self.keepsChangeTracker, self.changeTracker == nil, !self.needLoadFromFile,
+    guard self.tracksChangedKeys, self.changeTracker == nil, !self.needLoadFromFile,
       self.isFileValid, self.metaFile.isFileValid
     else {
       return
     }
     self.lockProcess(.shared)
     defer { self.unlockProcess(.shared) }
-    let metaInfo = MetaInfo.Summary(reading: self.metaFile.memory!)
-    guard self.metaInfo.sequence == metaInfo.sequence,
-      self.metaInfo.crcDigest == metaInfo.crcDigest,
-      self.metaInfo.actualSize == metaInfo.actualSize
-    else {
-      return
-    }
-    self.changeTracker = self.makeChangeTracker().tracker
+    guard MetaInfo.Summary(reading: self.metaFile.memory!).describes(self.metaInfo) else { return }
+    var fingerprints = [String: UInt64](minimumCapacity: self.indexCount)
+    self.forEachFingerprint { fingerprints[$0] = $1 }
+    self.changeTracker = ChangeTracker(fingerprints: fingerprints)
   }
 
-  /// The fingerprints of the values the index holds, and its keys in the order of their records.
-  func makeChangeTracker() -> (tracker: ChangeTracker, keys: [String]) {
-    var fingerprints = [String: UInt64]()
-    var keys = [String]()
+  /// Calls `body` with each key the index holds, in the order of their records, and the
+  /// fingerprint of its value.
+  private func forEachFingerprint(_ body: (String, UInt64) -> Void) {
     if self.crypter != nil {
-      fingerprints.reserveCapacity(self.dicCrypt.count)
-      keys.reserveCapacity(self.dicCrypt.count)
       for slot in self.dicCrypt.slotsInRecordOrder() {
-        let key = String(decoding: self.dicCrypt.key(at: slot), as: UTF8.self)
-        fingerprints[key] = self.value(of: self.dicCrypt.entry(at: slot))
+        let fingerprint = self.value(of: self.dicCrypt.entry(at: slot))
           .withBytes(ChangeTracker.fingerprint)
-        keys.append(key)
+        body(String(decoding: self.dicCrypt.key(at: slot), as: UTF8.self), fingerprint)
       }
     } else if let base = self.dataBase {
-      fingerprints.reserveCapacity(self.dic.count)
-      keys.reserveCapacity(self.dic.count)
       for slot in self.dic.slotsInRecordOrder() {
         let location = self.dic.location(at: slot)
-        let key = String(decoding: RecordIndex.key(at: location, in: base), as: UTF8.self)
-        fingerprints[key] = ChangeTracker.fingerprint(RecordIndex.value(at: location, in: base))
-        keys.append(key)
+        body(
+          String(decoding: RecordIndex.key(at: location, in: base), as: UTF8.self),
+          ChangeTracker.fingerprint(RecordIndex.value(at: location, in: base))
+        )
       }
     }
-    return (ChangeTracker(fingerprints: fingerprints), keys)
   }
 
   // MARK: - This instance's writes
@@ -131,73 +117,74 @@ extension StoreState {
   /// Records the record this instance just appended for `key`, whose value is `value`, empty for
   /// a removal. Called with the exclusive file lock held, before the record is encrypted.
   mutating func trackAppend(key: UnsafeRawBufferPointer, value: UnsafeRawBufferPointer) {
-    guard self.changeTracker != nil else { return }
-    self.changeTracker!.record(String(decoding: key, as: UTF8.self), value: value)
-  }
-
-  /// Forgets the fingerprints after this instance rewrote the whole file, which can change any value's
-  /// bytes, so that the end of the operation builds them again.
-  mutating func invalidateChangeTracker() {
-    self.changeTracker = nil
+    self.changeTracker?.record(String(decoding: key, as: UTF8.self), value: value)
   }
 
   // MARK: - Other processes' writes
 
   /// The keys another process appended from `position` up to the data's end, which a partial
-  /// load just read, with the fingerprints updated to their values. `nil` if the fingerprints
-  /// are not kept.
-  mutating func trackAppendedRecords(from position: Int) -> [String]? {
+  /// load just read, with the fingerprints updated to their values: any key if the
+  /// fingerprints are not kept.
+  mutating func trackAppendedRecords(from position: Int) -> ContentChange {
     guard self.changeTracker != nil, let keys = self.appendedKeys(from: position) else {
       self.changeTracker = nil
-      return nil
+      return .unknown
     }
-    var names = [String]()
-    names.reserveCapacity(keys.count)
     for key in keys {
-      let name = key.string
-      key.bytes.withUnsafeBytes { key in
-        self.getRawDataForKey(key).withBytes { self.changeTracker!.record(name, value: $0) }
+      withKeyBytes(key) { bytes in
+        self.getRawDataForKey(bytes).withBytes { self.changeTracker!.record(key, value: $0) }
       }
-      names.append(name)
     }
-    return names
+    return .keys(keys)
   }
 
   /// The keys of the records from `position` to the data's end, each once, in the order of
   /// their first record. `nil` if the records cannot be read.
-  private func appendedKeys(from position: Int) -> [StoreKey]? {
+  private func appendedKeys(from position: Int) -> [String]? {
     guard let memory = self.file.memory else { return nil }
     let data = UnsafeRawBufferPointer(start: memory + fixed32Size, count: self.actualSize)
-    var keys = [StoreKey]()
-    var seen = Set<StoreKey>()
+    var keys = [String]()
+    var seen = Set<String>()
+    func collect(_ key: UnsafeRawBufferPointer) {
+      let key = String(decoding: key, as: UTF8.self)
+      if seen.insert(key).inserted { keys.append(key) }
+    }
     let didRead: Bool
     if let crypter = self.crypter {
       let decrypter = crypter.cloned(at: crypter.state(atOffset: position, in: data))
       var reader = DecryptingReader(ciphertext: data, position: position, decrypter: decrypter)
-      didRead = Self.forEachCryptKey(&reader) { key in
-        let key = StoreKey(key)
-        if seen.insert(key).inserted { keys.append(key) }
-      }
+      didRead = Self.forEachCryptKey(&reader, collect)
     } else {
-      didRead = RecordDecoding.forEachKey(data, from: position) { key in
-        let key = StoreKey(key)
-        if seen.insert(key).inserted { keys.append(key) }
-      }
+      didRead = RecordDecoding.forEachKey(data, from: position, collect)
     }
     return didRead ? keys : nil
   }
 
   /// The keys another process changed by rewriting the whole file, which a full load just read:
-  /// those whose values differ from the ones `old` fingerprints. The fingerprints are replaced
-  /// with the new values'.
+  /// those whose values differ from the ones `old` fingerprints, or any key without `old`. The
+  /// fingerprints are replaced with the new values'.
   ///
   /// The keys that now have a value come first, in the order of their records, and then the
   /// keys that no longer have one, sorted.
-  mutating func trackRewrite(from old: ChangeTracker) -> [String] {
-    let (new, order) = self.makeChangeTracker()
-    self.changeTracker = new
-    var keys = order.filter { old.fingerprints[$0] != new.fingerprints[$0] }
-    keys += old.fingerprints.keys.filter { new.fingerprints[$0] == nil }.sorted()
-    return keys
+  mutating func trackRewrite(from old: ChangeTracker?) -> ContentChange {
+    guard let old else { return .unknown }
+    var fingerprints = [String: UInt64](minimumCapacity: self.indexCount)
+    var keys = [String]()
+    var keptCount = 0
+    self.forEachFingerprint { key, fingerprint in
+      fingerprints[key] = fingerprint
+      switch old.fingerprints[key] {
+      case fingerprint?: keptCount += 1
+      case nil: keys.append(key)
+      default:
+        keptCount += 1
+        keys.append(key)
+      }
+    }
+    if keptCount < old.fingerprints.count {
+      keys += old.fingerprints.keys.filter { fingerprints[$0] == nil }.sorted()
+    }
+    self.changeTracker = ChangeTracker(fingerprints: fingerprints)
+    return .keys(keys)
   }
 }

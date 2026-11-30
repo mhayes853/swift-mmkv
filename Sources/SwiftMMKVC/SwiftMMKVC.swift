@@ -816,19 +816,16 @@ private func withCBatch(
   var value = swiftmmkv_change_batch()
   value.whole_store_reason = SWIFTMMKV_WHOLE_STORE_REASON_NONE
   value.is_external = batch.isExternal
-  let keys: [String]
   switch batch.kind {
-  case .localKeys(let names):
+  case .localKeys:
     value.kind = UInt32(SWIFTMMKV_CHANGE_LOCAL_KEYS)
-    keys = names
-  case .externalKeys(let names):
+  case .externalKeys:
     value.kind = UInt32(SWIFTMMKV_CHANGE_EXTERNAL_KEYS)
-    keys = names
   case .wholeStore(let reason):
     value.kind = UInt32(SWIFTMMKV_CHANGE_WHOLE_STORE)
     value.whole_store_reason = reason.cValue
-    keys = []
   }
+  let keys = batch.kind.keys
   // Every key in one allocation, each ending in a NUL, and where each starts.
   var characters = [CChar]()
   var starts = [Int]()
@@ -858,18 +855,32 @@ extension MMKVStore.ChangeBatch.WholeStoreReason {
   }
 }
 
-extension MMKVStore.ChangeBatch.Kind {
-  /// The kind of a batch C was given. Its reason is only told apart as far as the candidate
-  /// checks need.
-  fileprivate init(_ batch: UnsafePointer<swiftmmkv_change_batch>) {
-    let batch = batch.pointee
-    let keys = batch.keys.map { keys in (0..<batch.key_count).map { String(cString: keys[$0]) } }
-    switch batch.kind {
-    case UInt32(SWIFTMMKV_CHANGE_LOCAL_KEYS): self = .localKeys(keys ?? [])
-    case UInt32(SWIFTMMKV_CHANGE_EXTERNAL_KEYS): self = .externalKeys(keys ?? [])
-    default: self = .wholeStore(.externalChange)
-    }
+/// Whether a batch C was given is a whole-store change, or names a key that satisfies
+/// `isCandidate`, as the candidate checks of ``MMKVStore/ChangeBatch`` ask. The keys are tested
+/// as C holds them, until one is a candidate.
+private func hasChangeCandidate(
+  _ batch: UnsafePointer<swiftmmkv_change_batch>,
+  where isCandidate: (UnsafePointer<CChar>) -> Bool
+) -> Bool {
+  let batch = batch.pointee
+  guard
+    batch.kind == UInt32(SWIFTMMKV_CHANGE_LOCAL_KEYS)
+      || batch.kind == UInt32(SWIFTMMKV_CHANGE_EXTERNAL_KEYS)
+  else {
+    return true
   }
+  guard let keys = batch.keys else { return false }
+  return (0..<batch.key_count).contains { isCandidate(keys[$0]) }
+}
+
+/// Whether two C strings are the same.
+private func isSameCString(_ a: UnsafePointer<CChar>, _ b: UnsafePointer<CChar>) -> Bool {
+  var index = 0
+  while a[index] == b[index] {
+    if a[index] == 0 { return true }
+    index += 1
+  }
+  return false
 }
 
 @c @implementation
@@ -877,7 +888,7 @@ public func swiftmmkv_change_batch_has_change_candidate(
   _ batch: UnsafePointer<swiftmmkv_change_batch>,
   _ key: UnsafePointer<CChar>
 ) -> Bool {
-  MMKVStore.ChangeBatch.Kind(batch).hasChangeCandidate(forKey: String(cString: key))
+  hasChangeCandidate(batch, where: { isSameCString($0, key) })
 }
 
 @c @implementation
@@ -886,8 +897,9 @@ public func swiftmmkv_change_batch_has_change_candidates_under(
   _ prefix: UnsafePointer<CChar>,
   _ separator: UnsafePointer<CChar>?
 ) -> Bool {
-  MMKVStore.ChangeBatch.Kind(batch)
-    .hasChangeCandidates(underKey: String(cString: prefix), separator: makeSeparator(separator))
+  let names = KeyNames(separator: makeSeparator(separator))
+  let prefix = String(cString: prefix)
+  return hasChangeCandidate(batch, where: { names.isAtOrUnder(String(cString: $0), prefix) })
 }
 
 @c @implementation

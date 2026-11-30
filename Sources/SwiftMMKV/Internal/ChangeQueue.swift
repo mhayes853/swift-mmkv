@@ -12,92 +12,84 @@
 struct ChangeQueue: Sendable {
   typealias Kind = MMKVStore.ChangeBatch.Kind
 
-  private var kinds = [Kind]()
-  /// The keys of the waiting local and external batches, for telling whether a key is already
-  /// among them.
-  private var localKeys = Set<String>()
-  private var externalKeys = Set<String>()
+  /// The waiting batches, in order. The keys of the two that name keys are kept apart, so that
+  /// adding to them appends in place.
+  private var batches = [Batch]()
+  private var localKeys = Keys()
+  private var externalKeys = Keys()
+
+  private enum Batch: Equatable {
+    case localKeys
+    case externalKeys
+    case wholeStore(MMKVStore.ChangeBatch.WholeStoreReason)
+  }
+
+  /// The keys of a waiting batch, each once, in the order they first changed.
+  private struct Keys {
+    var list = [String]()
+    var seen = Set<String>()
+
+    /// Adds the keys that are not here yet, and says whether these are the first.
+    mutating func add(_ keys: [String]) -> Bool {
+      let wasEmpty = self.list.isEmpty
+      for key in keys where self.seen.insert(key).inserted {
+        self.list.append(key)
+      }
+      return wasEmpty && !self.list.isEmpty
+    }
+  }
 
   var isEmpty: Bool {
-    self.kinds.isEmpty
+    self.batches.isEmpty
   }
 
   mutating func add(_ kind: Kind) {
     switch kind {
     case .localKeys(let keys):
-      let new = keys.filter { self.localKeys.insert($0).inserted }
-      self.merge(new, into: .localKeys)
-
-    case .externalKeys(let keys):
-      guard !self.kinds.contains(where: \.isWholeStore) else { return }
-      let new = keys.filter { self.externalKeys.insert($0).inserted }
-      self.merge(new, into: .externalKeys)
-
-    case .wholeStore:
-      guard !self.kinds.contains(kind) else { return }
-      self.kinds.removeAll { $0.origin == .externalKeys }
-      self.externalKeys = []
-      self.kinds.append(kind)
-    }
-  }
-
-  /// Adds `keys`, none of them waiting yet, to the waiting batch of `origin`, or waits with a
-  /// new batch of them.
-  private mutating func merge(_ keys: [String], into origin: KeyOrigin) {
-    guard !keys.isEmpty else { return }
-    func make(_ keys: [String]) -> Kind {
-      switch origin {
-      case .localKeys: .localKeys(keys)
-      case .externalKeys: .externalKeys(keys)
+      if self.localKeys.add(keys) {
+        self.batches.append(.localKeys)
       }
-    }
-    guard let index = self.kinds.firstIndex(where: { $0.origin == origin }) else {
-      self.kinds.append(make(keys))
-      return
-    }
-    switch self.kinds[index] {
-    case .localKeys(let waiting), .externalKeys(let waiting):
-      self.kinds[index] = make(waiting + keys)
-    case .wholeStore:
-      break
+    case .externalKeys(let keys):
+      let hasWholeStore = self.batches.contains { batch in
+        if case .wholeStore = batch { true } else { false }
+      }
+      if !hasWholeStore, self.externalKeys.add(keys) {
+        self.batches.append(.externalKeys)
+      }
+    case .wholeStore(let reason):
+      guard !self.batches.contains(.wholeStore(reason)) else { return }
+      self.batches.removeAll { $0 == .externalKeys }
+      self.externalKeys = Keys()
+      self.batches.append(.wholeStore(reason))
     }
   }
 
   /// Removes and returns the batch that has waited longest.
   mutating func removeFirst() -> Kind? {
-    guard !self.kinds.isEmpty else { return nil }
-    let kind = self.kinds.removeFirst()
-    switch kind {
-    case .localKeys: self.localKeys = []
-    case .externalKeys: self.externalKeys = []
-    case .wholeStore: break
+    guard !self.batches.isEmpty else { return nil }
+    let batch = self.batches.removeFirst()
+    defer {
+      switch batch {
+      case .localKeys: self.localKeys = Keys()
+      case .externalKeys: self.externalKeys = Keys()
+      case .wholeStore: break
+      }
     }
-    return kind
+    return self.kind(of: batch)
   }
 
   /// Removes and returns every waiting batch.
   mutating func removeAll() -> [Kind] {
+    guard !self.batches.isEmpty else { return [] }
     defer { self = ChangeQueue() }
-    return self.kinds
-  }
-}
-
-/// Which of the batches that name keys a batch is.
-private enum KeyOrigin {
-  case localKeys
-  case externalKeys
-}
-
-extension MMKVStore.ChangeBatch.Kind {
-  fileprivate var isWholeStore: Bool {
-    if case .wholeStore = self { true } else { false }
+    return self.batches.map(self.kind(of:))
   }
 
-  fileprivate var origin: KeyOrigin? {
-    switch self {
-    case .localKeys: .localKeys
-    case .externalKeys: .externalKeys
-    case .wholeStore: nil
+  private func kind(of batch: Batch) -> Kind {
+    switch batch {
+    case .localKeys: .localKeys(self.localKeys.list)
+    case .externalKeys: .externalKeys(self.externalKeys.list)
+    case .wholeStore(let reason): .wholeStore(reason)
     }
   }
 }
