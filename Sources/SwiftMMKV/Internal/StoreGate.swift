@@ -21,7 +21,7 @@ import CSwiftMMKVCore
 /// one atomic load each. The mutex and the condition are only for a suspension or a closure,
 /// and for an operation that enters or leaves while one is under way.
 final class StoreGate: @unchecked Sendable {
-  /// What ``enter()`` and ``enterScope()`` hand back for ``leave(_:)``.
+  /// What ``enter()`` hands back for ``leave(_:)``.
   enum Pass {
     /// The operation is counted among those under way.
     case counted
@@ -96,20 +96,23 @@ final class StoreGate: @unchecked Sendable {
   /// Begins an operation that runs the caller's code, which may begin operations of its own,
   /// and may suspend or close the store.
   ///
-  /// - Returns: As ``enter()`` does.
-  func enterScope() -> Pass? {
+  /// A scope is left on the thread that entered it. One that `isHeldAcrossCalls` is left by a
+  /// later call, which ``isInScopeHeldAcrossCalls`` tells whether there is anything for.
+  ///
+  /// - Returns: Whether the scope was entered, and must be left with
+  ///   ``leaveScope(isHeldAcrossCalls:)``.
+  func enterScope(isHeldAcrossCalls: Bool = false) -> Bool {
     let scopes = ThreadGateScopes.current
-    if scopes.isInside(self) {
-      scopes.enter(self)
-      return .inside
+    if !scopes.isInside(self) {
+      // A thread's scopes are counted once, by the outermost.
+      mmkv_atomic_add(self.underWay, 1)
+      guard mmkv_atomic_load(self.isTurningAway) == 0 else {
+        self.uncount()
+        return false
+      }
     }
-    mmkv_atomic_add(self.underWay, 1)
-    guard mmkv_atomic_load(self.isTurningAway) == 0 else {
-      self.uncount()
-      return nil
-    }
-    scopes.enter(self)
-    return .counted
+    scopes.enter(self, isHeldAcrossCalls: isHeldAcrossCalls)
+    return true
   }
 
   /// Ends an operation that ``enter()`` let through.
@@ -121,10 +124,16 @@ final class StoreGate: @unchecked Sendable {
     }
   }
 
-  /// Ends an operation that ``enterScope()`` let through.
-  func leaveScope(_ pass: Pass) {
-    ThreadGateScopes.current.leave(self)
-    self.leave(pass)
+  /// Ends a scope that ``enterScope(isHeldAcrossCalls:)`` let through, with the same argument.
+  func leaveScope(isHeldAcrossCalls: Bool = false) {
+    let wasOutermost = ThreadGateScopes.current.leave(self, isHeldAcrossCalls: isHeldAcrossCalls)
+    self.leave(wasOutermost ? .counted : .inside)
+  }
+
+  /// Whether the calling thread is in a scope that it entered to hold across calls, and has
+  /// not left.
+  var isInScopeHeldAcrossCalls: Bool {
+    ThreadGateScopes.current.isInsideScopeHeldAcrossCalls(of: self)
   }
 
   /// Takes back the count of an operation that was turned away.
@@ -219,11 +228,12 @@ final class StoreGate: @unchecked Sendable {
   }
 }
 
-/// The gates the current thread has a scope inside, and how many scopes deep it is in each.
+/// The gates the current thread has a scope inside, how many scopes deep it is in each, and how
+/// many of those it holds across calls.
 ///
 /// Each thread has its own, so a thread reads and writes it without a lock.
 private final class ThreadGateScopes {
-  private var depths = [(gate: ObjectIdentifier, depth: Int)]()
+  private var depths = [(gate: ObjectIdentifier, depth: Int, heldAcrossCalls: Int)]()
 
   static var current: ThreadGateScopes {
     if let pointer = pthread_getspecific(threadGateScopesKey) {
@@ -238,20 +248,30 @@ private final class ThreadGateScopes {
     self.index(of: gate) != nil
   }
 
-  func enter(_ gate: StoreGate) {
+  func isInsideScopeHeldAcrossCalls(of gate: StoreGate) -> Bool {
+    self.index(of: gate).map { self.depths[$0].heldAcrossCalls > 0 } ?? false
+  }
+
+  func enter(_ gate: StoreGate, isHeldAcrossCalls: Bool) {
+    let held = isHeldAcrossCalls ? 1 : 0
     if let index = self.index(of: gate) {
       self.depths[index].depth += 1
+      self.depths[index].heldAcrossCalls += held
     } else {
-      self.depths.append((ObjectIdentifier(gate), 1))
+      self.depths.append((ObjectIdentifier(gate), 1, held))
     }
   }
 
-  func leave(_ gate: StoreGate) {
-    guard let index = self.index(of: gate) else { return }
+  /// - Returns: Whether the scope was the thread's outermost in `gate`.
+  func leave(_ gate: StoreGate, isHeldAcrossCalls: Bool) -> Bool {
+    guard let index = self.index(of: gate) else { return false }
     self.depths[index].depth -= 1
-    if self.depths[index].depth == 0 {
-      self.depths.remove(at: index)
+    if isHeldAcrossCalls {
+      self.depths[index].heldAcrossCalls -= 1
     }
+    guard self.depths[index].depth == 0 else { return false }
+    self.depths.remove(at: index)
+    return true
   }
 
   private func index(of gate: StoreGate) -> Int? {

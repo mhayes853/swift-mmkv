@@ -258,7 +258,7 @@ extension MMKVStore {
     forKeys keys: some Sequence<String>,
     as type: V.Type = V.self
   ) -> [String: V] {
-    self.core.locked {
+    self.core.withLock {
       var values = [String: V]()
       for key in keys {
         values[key] = self.core.value(forKey: key, as: type)
@@ -288,7 +288,7 @@ extension MMKVStore {
   @discardableResult
   public func set<V: MMKVValue>(_ values: [String: V], expiry: MMKVExpiry? = nil) -> Bool {
     let expiresInSeconds = self.core.expirySeconds(for: expiry)
-    let stored = self.core.locked {
+    let stored = self.core.withLock {
       values.keys.filter { key in
         self.core.set(values[key]!, forKey: key, expiresInSeconds: expiresInSeconds)
       }
@@ -325,11 +325,11 @@ extension MMKVStore {
 extension MMKVStore {
   /// Removes `key` and its value.
   ///
-  /// - Returns: Whether the store accepted the removal. MMKV also reports success for a key
-  ///   that had no value.
+  /// - Returns: Whether there was a value to remove. That is `false` for a key that had no
+  ///   value, and when the store turns the removal away as it does a write.
   @discardableResult
   public func removeValue(forKey key: String) -> Bool {
-    let (didRemove, didExist) = self.core.locked {
+    let (didRemove, didExist) = self.core.withLock {
       let didExist = self.core.contains(key)
       return (self.core.remove(key), didExist)
     }
@@ -341,7 +341,7 @@ extension MMKVStore {
 
   /// Removes every key in `keys` and its value.
   public func removeValues(forKeys keys: some Sequence<String>) {
-    let removed = self.core.locked {
+    let removed = self.core.withLock {
       let existing = keys.filter { self.core.contains($0) }
       self.core.remove(existing)
       return existing
@@ -354,7 +354,7 @@ extension MMKVStore {
   /// - Parameter keepingCapacity: Whether to keep the file at its current size, which is faster
   ///   and saves growing it again. By default the file shrinks back to its initial size.
   public func removeAll(keepingCapacity: Bool = false) {
-    let removed = self.core.locked {
+    let removed = self.core.withLock {
       // The keys are only needed to tell listeners what changed.
       let keys = self.core.state.hasListeners ? Array(self.core.keys) : []
       self.core.removeAll(keepingCapacity: keepingCapacity)
@@ -380,7 +380,7 @@ extension MMKVStore {
     keepingCapacity: Bool = false,
     where shouldRemove: (String) throws(E) -> Bool
   ) throws(E) {
-    let removed = try self.core.locked { () throws(E) -> [String] in
+    let removed = try self.core.withLock { () throws(E) -> [String] in
       var matches = [String]()
       for key in self.core.keys where try shouldRemove(key) {
         matches.append(key)
@@ -472,7 +472,28 @@ extension MMKVStore {
   public func withExclusiveLock<R, E: Error>(
     _ body: (MMKVStore) throws(E) -> R
   ) throws(E) -> R {
-    try self.core.locked { () throws(E) -> R in try body(self) }
+    try self.core.withLock { () throws(E) -> R in try body(self) }
+  }
+
+  /// Takes exclusive access to the store as ``withExclusiveLock(_:)`` does, until a matching
+  /// ``unlockExclusive()`` on the same thread.
+  ///
+  /// This is for the package's C interface, which serves languages whose scopes are not
+  /// closures. It is not public because nothing stops a caller from leaving it unbalanced.
+  ///
+  /// - Returns: Whether the lock was taken. It is not while the store is suspended, and once it
+  ///   is closed.
+  package func lockExclusive() -> Bool {
+    self.core.lockExclusive()
+  }
+
+  /// Gives up what the calling thread's last unmatched ``lockExclusive()`` took, and tells
+  /// listeners about the keys that were changed once the thread has given up all it took.
+  ///
+  /// - Returns: Whether there was anything to give up. There is not on a thread that took
+  ///   nothing with ``lockExclusive()``, whatever other threads hold.
+  package func unlockExclusive() -> Bool {
+    self.core.unlockExclusive()
   }
 }
 
