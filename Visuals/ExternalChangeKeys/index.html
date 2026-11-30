@@ -1,0 +1,728 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>SwiftMMKV · Which keys another process changed</title>
+<style>
+:root{
+  --bg:#0a0d13; --bg2:#0e131c; --panel:#121925; --panel2:#182133; --line:#232f45; --line2:#31415f;
+  --text:#e8edf5; --muted:#9aa5ba; --dim:#606c84;
+  /* Roles in the charts */
+  --writer:#b98cff;    /* another process */
+  --mmkv:#7d8aa3;      /* what MMKV already does */
+  --find:#34d6c3;      /* new: finding the keys */
+  --ask:#ffb454;       /* a decision */
+  --whole:#ff6b7d;     /* falling back to a whole-store change */
+  --deliver:#56c8ff;   /* delivering batches */
+  --mine:#7aa7ff;      /* the listening process */
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, "JetBrains Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-behavior:smooth}
+body{margin:0;color:var(--text);font:15px/1.55 var(--sans);
+  background:radial-gradient(1100px 520px at 75% -8%, #172342 0%, rgba(23,35,66,0) 62%), var(--bg);}
+code{font-family:var(--mono);font-size:.9em;color:#e3e9f5;background:#19233a;border:1px solid #26334d;padding:0 .28em;border-radius:4px;overflow-wrap:anywhere}
+a{color:var(--deliver)}
+.hero{max-width:1140px;margin:0 auto;padding:44px 16px 18px}
+.eyebrow{font:600 12px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ask)}
+h1{font-size:clamp(27px,4.4vw,42px);line-height:1.08;margin:.45em 0 .35em;letter-spacing:-.02em}
+.hero p{color:var(--muted);max-width:820px;font-size:16px;margin:.2em 0 .6em}
+.facts{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.fact{font:12px/1.35 var(--mono);padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:rgba(18,25,37,.8);color:var(--muted)}
+.fact b{color:var(--text);font-weight:600}
+nav.top{position:sticky;top:0;z-index:30;background:rgba(10,13,19,.84);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+nav.top .in{max-width:1140px;margin:0 auto;display:flex;gap:2px;overflow-x:auto;padding:8px 12px;scrollbar-width:none}
+nav.top .in::-webkit-scrollbar{display:none}
+nav.top a{flex:none;color:var(--muted);text-decoration:none;font-size:13px;padding:7px 8px;border-radius:8px;white-space:nowrap}
+nav.top a:hover{color:var(--text);background:var(--panel)}
+nav.top a .n{font-family:var(--mono);color:var(--dim);margin-right:6px;font-size:12px}
+main{max-width:1140px;margin:0 auto;padding:0 16px 70px}
+section.scene{margin-top:46px;scroll-margin-top:58px}
+.sh{display:flex;align-items:baseline;gap:12px;padding:0 4px}
+.sh .num{font:600 13px var(--mono);color:var(--dim)}
+h2{font-size:clamp(20px,2.7vw,27px);margin:0;letter-spacing:-.01em;line-height:1.2}
+.lede{color:var(--muted);max-width:860px;margin:.45em 4px 14px}
+.card{background:linear-gradient(180deg,var(--panel),var(--bg2));border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 20px 50px -30px rgba(0,0,0,.8)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font:12px var(--mono);color:var(--muted);margin-bottom:14px}
+.legend span{white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;flex:none;border:1.5px solid var(--c);background:color-mix(in srgb,var(--c) 18%,transparent)}
+.sw.dia{transform:rotate(45deg) scale(.82);border-radius:2px}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.scroll svg{display:block;width:100%;min-width:780px;height:auto}
+.hint{display:none;font:12px var(--mono);color:var(--dim);margin-top:8px}
+@media (max-width:820px){.hint{display:block}}
+
+/* Chart marks */
+svg text{fill:var(--text);font-family:var(--sans)}
+svg .t{font-size:14.5px;font-weight:650;text-anchor:middle}
+svg .s{font-size:12.5px;fill:var(--muted);text-anchor:middle}
+svg .m{font-family:var(--mono);font-size:12px;text-anchor:middle}
+svg .lab{font-size:12px;fill:var(--muted)}
+svg .lab.m{fill:var(--text)}
+svg .dimt{font-size:11.5px;fill:var(--dim)}
+svg .band{font:600 11px var(--mono);letter-spacing:.13em;fill:var(--dim)}
+svg .note{font-size:12.5px;fill:var(--muted);font-style:italic;text-anchor:middle}
+svg .edge{fill:none;stroke:#6b7891;stroke-width:1.6}
+svg .edge.no{stroke:var(--whole);stroke-dasharray:5 4}
+svg .edge.out{stroke:var(--deliver)}
+svg .edge.loop{stroke:var(--find)}
+svg .divider{stroke:var(--line2);stroke-width:1.2;stroke-dasharray:3 6}
+svg .n{stroke-width:1.6}
+svg .writer{stroke:var(--writer);fill:#1c1630}
+svg .mmkv{stroke:var(--mmkv);fill:#151c29}
+svg .find{stroke:var(--find);fill:#0f2423}
+svg .ask{stroke:var(--ask);fill:#231b10}
+svg .whole{stroke:var(--whole);fill:#26131a}
+svg .deliver{stroke:var(--deliver);fill:#0f1e2b}
+svg .none{stroke:var(--line2);fill:var(--bg2)}
+svg .junction{fill:#6b7891}
+
+/* 01: step by step */
+.stephead{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:flex-start;justify-content:space-between}
+.stepnum{font:600 12px var(--mono);color:var(--ask);letter-spacing:.04em}
+.steptitle{font-size:19px;font-weight:650;margin:3px 0 4px;line-height:1.25}
+.steptext{color:var(--muted);max-width:880px;margin:0;min-height:4.7em}
+.controls{display:flex;gap:8px;align-items:center;flex:none}
+button.navb{font:600 13px var(--sans);color:var(--text);background:var(--panel2);border:1px solid var(--line2);border-radius:9px;padding:8px 14px;cursor:pointer}
+button.navb:hover:not(:disabled){border-color:var(--ask)}
+button.navb:disabled{opacity:.35;cursor:default}
+.dots{display:flex;gap:5px;flex-wrap:wrap;margin-top:12px}
+.dots button{width:26px;height:24px;border-radius:6px;border:1px solid var(--line2);background:transparent;color:var(--dim);font:11px var(--mono);cursor:pointer;padding:0}
+.dots button.on{background:var(--ask);color:#1a1205;border-color:var(--ask);font-weight:700}
+.dots button.done{color:var(--muted)}
+.stage{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.25fr) minmax(0,1.4fr);gap:12px;margin-top:16px}
+@media (max-width:900px){.stage{grid-template-columns:minmax(0,1fr)}}
+.pnl{border:1px solid var(--line);border-radius:12px;padding:12px 13px;background:rgba(10,13,19,.4);min-width:0}
+.pnl h3{margin:0 0 10px;font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--c)}
+.pnl h3 small{font:11px var(--sans);letter-spacing:0;text-transform:none;color:var(--dim);margin-left:6px}
+.pnl .sub{font:11.5px var(--mono);color:var(--dim);margin:14px 0 6px}
+.pnl .sub:first-of-type{margin-top:0}
+.action{font:12.5px/1.6 var(--mono);background:var(--bg2);border:1px solid var(--line);border-left:3px solid var(--c);border-radius:8px;padding:7px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.action .cm{color:var(--dim)}
+.idle{font:12.5px var(--mono);color:var(--dim);padding:7px 0}
+.recs{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.rec{font:12.5px var(--mono);padding:4px 8px;border-radius:6px;border:1.5px solid var(--mmkv);background:#151c29;white-space:nowrap;transition:box-shadow .2s}
+.rec.a{border-color:var(--writer);background:#1c1630}
+.rec.b{border-color:var(--mine);background:#111c33}
+.rec.read{box-shadow:0 0 0 3px color-mix(in srgb,var(--find) 40%,transparent)}
+.rec .rm{color:var(--whole)}
+.mark{font:11px var(--mono);color:var(--find);border-left:2px solid var(--find);padding:3px 0 3px 6px;white-space:nowrap}
+.filenote{font-size:12.5px;color:var(--muted);margin-top:8px}
+.kv{display:grid;grid-template-columns:auto auto 1fr;gap:3px 12px;font:12.5px var(--mono);align-items:baseline}
+.kv .k{color:var(--dim)}
+.kv .chg{color:var(--ask);font-weight:600}
+.kv .ok{color:#5ee39b}
+.kv .bad{color:var(--whole)}
+.verdict{margin-top:9px;font-size:13px;border-radius:8px;padding:6px 9px;background:color-mix(in srgb,var(--c) 11%,transparent);border:1px solid color-mix(in srgb,var(--c) 40%,transparent)}
+.verdict code{white-space:nowrap}
+table.ht{width:100%;border-collapse:collapse;font:12.5px var(--mono)}
+table.ht th,table.ht td{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;font-size:12.5px;min-width:0;white-space:nowrap}
+table.ht th{font:600 11px var(--mono);color:var(--dim)}
+table.ht td.of{color:var(--dim)}
+table.ht tr.add td,table.ht tr.upd td{background:color-mix(in srgb,var(--find) 12%,transparent)}
+table.ht tr.diff td{background:color-mix(in srgb,var(--ask) 14%,transparent)}
+table.ht tr.del td{color:var(--dim)}
+table.ht tr.del td:not(:last-child){text-decoration:line-through}
+table.ht tr.same td{color:var(--muted)}
+table.ht td.bd{text-align:right}
+.badge{font:11px var(--mono);padding:1px 6px;border-radius:5px;border:1px solid currentColor}
+.badge.add,.badge.upd{color:var(--find)}
+.badge.del{color:var(--whole)}
+.badge.diff{color:var(--ask)}
+.badge.same{color:var(--dim)}
+.empty{font:12.5px var(--mono);color:var(--dim);padding:4px 0}
+.listen{margin-top:12px}
+.batches{display:flex;flex-wrap:wrap;gap:6px}
+.batch{font:12.5px var(--mono);padding:5px 9px;border-radius:7px;border:1px solid var(--line2);color:var(--muted);background:var(--bg2)}
+.batch.new{border-color:var(--deliver);color:var(--text);background:#0f1e2b;box-shadow:0 0 0 3px color-mix(in srgb,var(--deliver) 22%,transparent)}
+.batch .from{color:var(--dim);margin-right:6px}
+
+/* 03: value fingerprints */
+.pipe{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px}
+.pipe .arr{font:16px var(--mono);color:var(--dim)}
+.bytes{display:flex;align-items:stretch}
+.pipe > .bytes{max-width:100%;overflow-x:auto;padding-bottom:4px;gap:6px}
+.byte{font:12.5px var(--mono);padding:8px 10px;border:1.5px solid var(--line2);background:#151c29;text-align:center;white-space:nowrap}
+.byte + .byte{border-left:none}
+.byte small{display:block;font:10.5px var(--sans);color:var(--dim);margin-top:3px}
+.byte.h{border-color:var(--find);background:#0f2423}
+.grp{display:flex;flex-direction:column;align-items:stretch}
+.grp .byte.h:first-child{border-left:1.5px solid var(--find)}
+.byte.k{border-color:var(--mine);background:#111c33}
+.grp .byte.k:first-child{border-left:1.5px solid var(--mine)}
+.byte.h.ex{border-color:#5ee39b;background:#10251a}
+.grp .byte.h.ex:first-child{border-left-color:#5ee39b}
+.grplab.ex{color:#5ee39b;border-top-color:#5ee39b}
+.byte.h.hs{border-color:var(--ask);background:#231b10}
+.grp .byte.h.hs:first-child{border-left-color:var(--ask)}
+.grplab.hs{color:var(--ask);border-top-color:var(--ask)}
+.fk{font:10.5px var(--mono);padding:0 4px;border-radius:4px;margin-right:5px;border:1px solid currentColor;vertical-align:1px}
+.fk.ex{color:#5ee39b}
+.fk.hs{color:var(--ask)}
+.htwrap{overflow-x:auto}
+.grplab.key{color:var(--mine);border-top-color:var(--mine)}
+.grplab.skip{color:var(--dim);border-top-color:var(--line2)}
+.defn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;font-size:14px;color:var(--muted);border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:rgba(10,13,19,.35);margin-bottom:18px;align-items:baseline}
+.defn .term{font:600 12.5px var(--mono);white-space:nowrap}
+.defn .no{grid-column:1 / -1;color:var(--dim);font-size:13px;border-top:1px solid var(--line);padding-top:8px;margin-top:2px}
+.grplab{width:0;min-width:100%;font:11px/1.35 var(--mono);color:var(--find);border-top:2px solid var(--find);margin-top:6px;padding-top:4px;text-align:center}
+.stepbox{font:12.5px var(--mono);border:1.5px solid var(--c);border-radius:8px;padding:8px 11px;background:color-mix(in srgb,var(--c) 9%,transparent);white-space:nowrap}
+.stepbox small{display:block;font:10.5px var(--sans);color:var(--dim);margin-top:3px}
+.pipe-notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px 18px;margin-top:16px;font-size:13.5px;color:var(--muted)}
+.pipe-notes b{color:var(--text)}
+.tl{margin-top:4px}
+.ev{display:grid;grid-template-columns:30px minmax(0,1fr) minmax(0,400px);gap:8px 16px;padding:16px 0;border-bottom:1px solid var(--line);position:relative}
+.ev:last-child{border-bottom:none}
+.ev .dot{width:30px;height:30px;border-radius:50%;font:700 12px var(--mono);display:grid;place-items:center;border:1.5px solid var(--c);color:var(--c);background:color-mix(in srgb,var(--c) 12%,transparent)}
+.ev .what b{display:block;font-size:15px;margin-bottom:2px}
+.ev .what p{margin:0;color:var(--muted);font-size:14px}
+.ev .what .who{font:600 11px var(--mono);letter-spacing:.06em;color:var(--c);text-transform:uppercase}
+.st{display:inline-block;font:11px var(--mono);padding:2px 7px;border-radius:5px;border:1px solid var(--c);color:var(--c);margin-bottom:6px}
+@media (max-width:760px){.ev{grid-template-columns:30px minmax(0,1fr)}.ev .tbl{grid-column:2}}
+
+/* Table */
+.tablewrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:10px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;font-size:12.5px;font-family:var(--mono);white-space:nowrap}
+td:first-child{min-width:220px}
+td.out code{white-space:nowrap}
+td .why{display:block;color:var(--dim);font-size:12.5px;margin-top:2px}
+.tag{display:inline-block;font:11px var(--mono);padding:1px 6px;border-radius:5px;margin-right:6px;vertical-align:1px}
+.tag.ap{color:var(--find);border:1px solid color-mix(in srgb,var(--find) 50%,transparent)}
+.tag.rw{color:var(--ask);border:1px solid color-mix(in srgb,var(--ask) 50%,transparent)}
+.tag.wh{color:var(--whole);border:1px solid color-mix(in srgb,var(--whole) 50%,transparent)}
+.points{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin-top:14px}
+.point{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:rgba(10,13,19,.35);font-size:14px;color:var(--muted)}
+.point b{display:block;color:var(--text);margin-bottom:3px}
+footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-size:13px}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="eyebrow">SwiftMMKV · External changes</div>
+  <h1>How a store tells which keys another process changed</h1>
+  <p>Nothing about the change travels between the processes. The writer, which may run either core, writes the store as MMKV always has. The store that notices the change works out the keys itself, from what the file now holds. If the other process appended records, it reads those records' keys. If the other process rewrote the file, it compares a fingerprint of each key's value with the one from before: the value's bytes themselves when it is short, and a hash of them when it is long. Keys are never hashed.</p>
+  <div class="facts">
+    <span class="fact">extra data in the files <b>none</b></span>
+    <span class="fact">writers <b>either core</b></span>
+    <span class="fact">readers that report keys <b>Swift engine only</b></span>
+    <span class="fact">memory while listening <b>per key: its name + a value fingerprint</b></span>
+  </div>
+</header>
+<nav class="top" aria-label="Sections"><div class="in">
+  <a href="#steps"><span class="n">01</span>Step by step</a>
+  <a href="#flow"><span class="n">02</span>The whole flow</a>
+  <a href="#hashes"><span class="n">03</span>The value fingerprints</a>
+  <a href="#cases"><span class="n">04</span>What a listener sees</a>
+</div></nav>
+<main>
+
+<section class="scene" id="steps">
+  <div class="sh"><span class="num">01</span><h2>Step by step</h2></div>
+  <p class="lede">Two processes share one multi-process store, and one of them is listening. Step through what each process does, what the files hold, and what the listener receives. The sizes, CRCs and hashes are made up for illustration; the short values' bytes are real. Use the buttons or the ← and → keys.</p>
+  <div class="card" id="stepper">
+    <div class="stephead">
+      <div style="min-width:0;flex:1 1 520px">
+        <div class="stepnum" id="st-num"></div>
+        <div class="steptitle" id="st-title"></div>
+        <p class="steptext" id="st-text" aria-live="polite"></p>
+      </div>
+      <div class="controls">
+        <button class="navb" id="st-prev" type="button">← Back</button>
+        <button class="navb" id="st-next" type="button">Next →</button>
+      </div>
+    </div>
+    <div class="dots" id="st-dots" role="group" aria-label="Steps"></div>
+    <div class="stage">
+      <div class="pnl" style="--c:var(--writer)"><h3>Process A<small>either core</small></h3><div id="st-a"></div></div>
+      <div class="pnl" style="--c:var(--mmkv)"><h3>The files<small>shared by both</small></h3><div id="st-files"></div></div>
+      <div class="pnl" style="--c:var(--mine)"><h3>Process B<small>Swift engine, listening</small></h3><div id="st-b"></div></div>
+    </div>
+    <div class="pnl listen" style="--c:var(--deliver)"><h3>B's listener receives</h3><div id="st-out"></div></div>
+  </div>
+</section>
+
+<section class="scene" id="flow">
+  <div class="sh"><span class="num">02</span><h2>From another process's write to a listener</h2></div>
+  <p class="lede">At the start of each operation, a multi-process store reads the <code>.crc</code> meta file and compares it with what it last loaded. MMKV already does this to decide whether to reload. The new work is the teal steps, which only run while something is subscribed to the store. <code>StoreInstance+Loading.swift</code> (<code>checkLoadData</code>) and <code>StoreInstance+ChangeTracking.swift</code> hold the code.</p>
+  <div class="card">
+    <div class="legend">
+      <span><i class="sw" style="--c:var(--writer)"></i>another process</span>
+      <span><i class="sw" style="--c:var(--mmkv)"></i>what MMKV already does</span>
+      <span><i class="sw" style="--c:var(--find)"></i>new: finding the keys</span>
+      <span><i class="sw dia" style="--c:var(--ask)"></i>decision</span>
+      <span><i class="sw" style="--c:var(--whole)"></i>can't tell which keys</span>
+      <span><i class="sw" style="--c:var(--deliver)"></i>delivery</span>
+    </div>
+    <div class="scroll">
+    <svg viewBox="0 0 1080 1190" role="img" aria-labelledby="flow-title flow-desc">
+      <title id="flow-title">Flow from another process's write to a listener's batch</title>
+      <desc id="flow-desc">Another process writes the data file and the meta file, and nothing else. On its next operation, this process compares the meta file with what it loaded. If the sequence is the same but the CRC or size changed, the other process appended: a partial load reads the new bytes, and if the fingerprints are built, the keys of the new records are read and reported. If the sequence changed, the other process rewrote the file: a full reload reads everything, and if the fingerprints are built, each key's value fingerprint is compared with the one it had before and the keys that differ are reported. If the new bytes fail their CRC, the append is treated as a rewrite. Without fingerprints, the change is reported as a whole-store change. The batches wait, merged, until listeners are called when the operation ends.</desc>
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#6b7891"/></marker>
+        <marker id="ah-no" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff6b7d"/></marker>
+        <marker id="ah-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#56c8ff"/></marker>
+      </defs>
+
+      <!-- Another process -->
+      <text class="band" x="14" y="24">ANOTHER PROCESS · EITHER CORE</text>
+      <rect class="n writer" x="380" y="34" width="320" height="62" rx="10"/>
+      <text class="t" x="540" y="60">Writes the store</text>
+      <text class="m" x="540" y="81" style="fill:var(--muted)">set · remove · trim · removeAll</text>
+
+      <path class="edge" d="M540 96 V114 H350 V134" marker-end="url(#ah)"/>
+      <path class="edge" d="M540 114 H730 V134" marker-end="url(#ah)"/>
+
+      <rect class="n mmkv" x="200" y="136" width="300" height="62" rx="10"/>
+      <text class="t" x="350" y="161">Data file</text>
+      <text class="s" x="350" y="182">records appended, or the whole file rewritten</text>
+      <rect class="n mmkv" x="580" y="136" width="300" height="62" rx="10"/>
+      <text class="t" x="730" y="161">.crc meta file</text>
+      <text class="s" x="730" y="182">sequence · CRC · actualSize</text>
+      <text class="note" x="540" y="222">Nothing else is written: no list of keys, no extra file.</text>
+
+      <line class="divider" x1="0" y1="240" x2="1080" y2="240"/>
+      <text class="band" x="14" y="266">THIS PROCESS · SWIFT ENGINE · SOMETHING SUBSCRIBED</text>
+
+      <!-- Trigger and the meta check -->
+      <rect class="n mmkv" x="380" y="280" width="320" height="56" rx="10"/>
+      <text class="t" x="540" y="303">Next read or write</text>
+      <text class="m" x="540" y="323" style="fill:var(--muted)">or checkForExternalChanges()</text>
+      <path class="edge" d="M540 336 V354" marker-end="url(#ah)"/>
+
+      <polygon class="n ask" points="540,356 700,404 540,452 380,404"/>
+      <text class="t" x="540" y="399" style="font-size:13.5px">Compare the meta file</text>
+      <text class="t" x="540" y="417" style="font-size:13.5px">with what was loaded</text>
+
+      <path class="edge" d="M380 404 H230 V466" marker-end="url(#ah)"/>
+      <text class="lab" x="305" y="396" text-anchor="middle">CRC or size changed</text>
+      <text class="dimt" x="305" y="422" text-anchor="middle">it appended</text>
+
+      <path class="edge" d="M700 404 H850 V466" marker-end="url(#ah)"/>
+      <text class="lab" x="775" y="396" text-anchor="middle">new sequence</text>
+      <text class="dimt" x="775" y="422" text-anchor="middle">it rewrote the file</text>
+
+      <path class="edge" d="M540 452 V486" marker-end="url(#ah)"/>
+      <rect class="n none" x="430" y="488" width="220" height="40" rx="20"/>
+      <text class="s" x="540" y="513" style="fill:var(--text)">unchanged: nothing to do</text>
+
+      <!-- Append column -->
+      <rect class="n mmkv" x="90" y="468" width="280" height="64" rx="10"/>
+      <text class="t" x="230" y="493">Partial load</text>
+      <text class="s" x="230" y="514">reads only the new bytes, checks their CRC</text>
+      <path class="edge" d="M230 532 V554" marker-end="url(#ah)"/>
+
+      <polygon class="n ask" points="230,556 335,600 230,644 125,600"/>
+      <text class="t" x="230" y="596" style="font-size:13px">New bytes</text>
+      <text class="t" x="230" y="613" style="font-size:13px">match the CRC?</text>
+
+      <path class="edge" d="M335 600 H846"/>
+      <circle class="junction" cx="850" cy="600" r="4.5"/>
+      <text class="lab" x="560" y="590" text-anchor="middle">no: everything is loaded again</text>
+
+      <path class="edge" d="M230 644 V674" marker-end="url(#ah)"/>
+      <text class="dimt" x="242" y="664">yes</text>
+
+      <polygon class="n ask" points="230,676 335,720 230,764 125,720"/>
+      <text class="t" x="230" y="716" style="font-size:13px">Fingerprints</text>
+      <text class="t" x="230" y="733" style="font-size:13px">built?</text>
+
+      <path class="edge" d="M230 764 V794" marker-end="url(#ah)"/>
+      <text class="dimt" x="242" y="784">yes</text>
+
+      <rect class="n find" x="90" y="796" width="280" height="96" rx="10"/>
+      <text class="t" x="230" y="821">Read the new records' keys</text>
+      <text class="s" x="230" y="842">from the old end to the new end,</text>
+      <text class="s" x="230" y="860">decrypting from that offset if encrypted,</text>
+      <text class="s" x="230" y="878">and update those keys' fingerprints</text>
+
+      <path class="edge out" d="M230 892 V978" marker-end="url(#ah-out)"/>
+      <text class="lab m" x="242" y="932">.externalKeys(keys)</text>
+      <text class="dimt" x="242" y="950">every key it wrote, in record order</text>
+
+      <!-- Rewrite column -->
+      <rect class="n mmkv" x="710" y="468" width="280" height="64" rx="10"/>
+      <text class="t" x="850" y="493">Full reload</text>
+      <text class="s" x="850" y="514">every record is read again</text>
+      <path class="edge" d="M850 532 V674" marker-end="url(#ah)"/>
+
+      <polygon class="n ask" points="850,676 955,720 850,764 745,720"/>
+      <text class="t" x="850" y="716" style="font-size:13px">Fingerprints</text>
+      <text class="t" x="850" y="733" style="font-size:13px">built?</text>
+
+      <path class="edge" d="M850 764 V794" marker-end="url(#ah)"/>
+      <text class="dimt" x="862" y="784">yes</text>
+
+      <rect class="n find" x="710" y="796" width="280" height="96" rx="10"/>
+      <text class="t" x="850" y="821">Compare each key's fingerprint</text>
+      <text class="s" x="850" y="842">with the one from before the load: keys</text>
+      <text class="s" x="850" y="860">that differ or are new, in record order,</text>
+      <text class="s" x="850" y="878">then keys now gone, sorted</text>
+
+      <path class="edge out" d="M850 892 V978" marker-end="url(#ah-out)"/>
+      <text class="lab m" x="862" y="932">.externalKeys(keys)</text>
+      <text class="dimt" x="862" y="950">only keys whose value differs</text>
+
+      <!-- Falling back -->
+      <path class="edge no" d="M335 720 H540 V768" marker-end="url(#ah-no)"/>
+      <path class="edge no" d="M745 720 H540"/>
+      <text class="dimt" x="345" y="711">no</text>
+      <text class="dimt" x="735" y="711" text-anchor="end">no</text>
+
+      <rect class="n whole" x="400" y="770" width="280" height="84" rx="10"/>
+      <text class="t" x="540" y="795">Any key may have changed</text>
+      <text class="m" x="540" y="816">.wholeStore(.externalChange)</text>
+      <text class="s" x="540" y="837">also when the new records can't be read</text>
+      <path class="edge out" d="M540 854 V978" marker-end="url(#ah-out)"/>
+
+      <!-- Delivery -->
+      <rect class="n deliver" x="90" y="980" width="900" height="96" rx="12"/>
+      <text class="t" x="540" y="1006">Waiting batches, merged</text>
+      <text class="s" x="540" y="1028">external keys wait as one .externalKeys batch, each key once</text>
+      <text class="s" x="540" y="1047">a whole-store change makes the external keys waiting with it redundant</text>
+      <text class="s" x="540" y="1066">dropped: a batch that names no keys, or one nobody listens for</text>
+      <path class="edge out" d="M540 1076 V1102" marker-end="url(#ah-out)"/>
+
+      <rect class="n deliver" x="330" y="1104" width="420" height="64" rx="10"/>
+      <text class="t" x="540" y="1130">Listeners are called</text>
+      <text class="s" x="540" y="1151">when the operation that noticed the change ends</text>
+    </svg>
+    </div>
+    <div class="hint">Scroll sideways to see the whole chart.</div>
+  </div>
+</section>
+
+<section class="scene" id="hashes">
+  <div class="sh"><span class="num">03</span><h2>The value fingerprints</h2></div>
+  <p class="lede">To compare values across a rewrite, B has to remember what every value was before. MMKV's index can't help: it keeps no copies of keys or values, only where each record sits in the mapped file, and a rewrite replaces that file. So while something listens, B keeps a table that maps each key to a 64-bit fingerprint of that key's value.</p>
+
+  <div class="card">
+    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:14px">What a fingerprint is: the value, not the key</div>
+    <div class="defn">
+      <span class="term" style="color:var(--mine)">key</span><span>The key's name, copied from its record and stored as a <code>String</code>. It is never hashed or fingerprinted; it is what the table is looked up by.</span>
+      <span class="term" style="color:var(--find)">fingerprint</span><span>A <code>UInt64</code> made from that key's value bytes, exactly as the record stores them. <b style="color:#5ee39b">Up to 7 bytes</b>: the bytes themselves, with their count in the top byte, so equal fingerprints mean equal values. <b style="color:var(--ask)">8 bytes or more</b>: a 64-bit <code>Hasher</code> hash of the bytes.</span>
+      <span class="no">So the table is <code>[String: UInt64]</code>, from key to value fingerprint. Keys are never hashed, and of the values only the long ones are.</span>
+    </div>
+
+    <div class="pipe">
+      <div class="bytes" aria-label="A record with a short value: key length, key, value length, then two bytes of value">
+        <div class="grp">
+          <div class="bytes"><div class="byte k">01<small>key length</small></div><div class="byte k">a<small>key</small></div></div>
+          <div class="grplab key">key: kept as a String</div>
+        </div>
+        <div class="grp">
+          <div class="bytes"><div class="byte">02<small>value length</small></div></div>
+          <div class="grplab skip">not part of it</div>
+        </div>
+        <div class="grp">
+          <div class="bytes"><div class="byte h ex">01<small>length</small></div><div class="byte h ex">39<small>"9"</small></div></div>
+          <div class="grplab ex">value: 2 bytes</div>
+        </div>
+      </div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:#5ee39b">copy the bytes<small>count 2 in the top byte</small></div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:#5ee39b">0x0200000000003901<small>fingerprint: exact</small></div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:var(--mine)">"a" → 0x02…3901<small>key → fingerprint</small></div>
+    </div>
+
+    <div class="pipe" style="margin-top:18px">
+      <div class="bytes" aria-label="A record with a long value: key length, key, value length, then thirteen bytes of value">
+        <div class="grp">
+          <div class="bytes"><div class="byte k">01<small>key length</small></div><div class="byte k">c<small>key</small></div></div>
+          <div class="grplab key">key: kept as a String</div>
+        </div>
+        <div class="grp">
+          <div class="bytes"><div class="byte">0D<small>value length</small></div></div>
+          <div class="grplab skip">not part of it</div>
+        </div>
+        <div class="grp">
+          <div class="bytes"><div class="byte h hs">0C<small>length</small></div><div class="byte h hs">"Hello, world"<small>12 bytes</small></div></div>
+          <div class="grplab hs">value: 13 bytes</div>
+        </div>
+      </div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:var(--ask)">Hasher<small>combine(bytes: value)</small></div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:var(--ask)">0x19d8…<small>fingerprint: a hash</small></div>
+      <span class="arr">→</span>
+      <div class="stepbox" style="--c:var(--mine)">"c" → 0x19d8…<small>key → fingerprint</small></div>
+    </div>
+
+    <div class="pipe-notes">
+      <div><b>Bytes, not types.</b> A fingerprint is made from a value exactly as MMKV stores it, so it works the same for every type. An expiry adds 4 bytes to the value, so a different expiry counts as a different value.</div>
+      <div><b>Most small values are exact.</b> Booleans, floats, integers from 0 up to 2<sup>49</sup>, and strings of up to 6 bytes fit in 7. A double takes 8 bytes and a negative integer 10, so those are hashed. An expiry adds 4 bytes, which leaves room for a boolean or a small integer.</div>
+      <div><b>Decrypted first.</b> In an encrypted store, B uses the plaintext, so encrypting the same value differently doesn't look like a change.</div>
+      <div><b>Removed means gone.</b> A removal is a record with an empty value, and it takes the key out of the table.</div>
+      <div><b>Compared per key.</b> Two keys holding the same value have the same fingerprint. That doesn't matter: each fingerprint is only compared with the one its own key had before.</div>
+      <div><b>Hashed in one process.</b> B makes both fingerprints in a comparison, so <code>Hasher</code>'s per-process seed doesn't matter.</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:2px">How B keeps the fingerprints current</div>
+    <p class="lede" style="margin:4px 0 4px">One table of keys and their value fingerprints, through a store's life. Each row is an event, and on the right is the table just after it. <span class="fk ex">bytes</span> marks a short value kept exactly, and <span class="fk hs">hash</span> a long value's hash.</p>
+    <div class="tl" id="tl"></div>
+  </div>
+
+  <div class="points">
+    <div class="point"><b>Built under the shared file lock</b>The table is built from the index, which points into the mapped file. So B takes the shared lock and first checks that the meta file still describes what it loaded. If another process wrote in between, building waits: the operation that loads that write reports it as <code>.wholeStore(.externalChange)</code> and then builds the table.</div>
+    <div class="point"><b>Only while listening</b>A store that nobody subscribes to, or that only one process opens, keeps no table and pays nothing. A listening store pays, per key, the key's name as a <code>String</code> and its fingerprint as a <code>UInt64</code>.</div>
+    <div class="point"><b>Only long values can collide</b>Short values are compared exactly. If a changed long value hashed to the same 64 bits as the old one, a rewrite would leave that key out, a 1 in 2<sup>64</sup> chance. Appended keys are read straight from the records and never depend on fingerprints.</div>
+  </div>
+</section>
+
+<section class="scene" id="cases">
+  <div class="sh"><span class="num">04</span><h2>What a listener sees</h2></div>
+  <p class="lede">Each row is something the other process did, followed by this store's next look at the file. Changes that one operation notices together become one batch.</p>
+  <div class="card">
+    <div class="tablewrap">
+    <table>
+      <thead><tr><th>The other process</th><th>Path</th><th>The batch</th></tr></thead>
+      <tbody>
+        <tr><td>Sets <code>a</code> and removes <code>b</code></td><td><span class="tag ap">append</span>two new records</td><td class="out"><code>.externalKeys(["a", "b"])</code></td></tr>
+        <tr><td>Sets <code>a</code> to the value it already had</td><td><span class="tag ap">append</span>a new record for <code>a</code><span class="why">Appended keys are reported without comparing values.</span></td><td class="out"><code>.externalKeys(["a"])</code></td></tr>
+        <tr><td>Sets <code>a</code>, and the file fills and is compacted</td><td><span class="tag rw">rewrite</span>only <code>a</code>'s fingerprint differs</td><td class="out"><code>.externalKeys(["a"])</code></td></tr>
+        <tr><td>Trims the file without changing a value</td><td><span class="tag rw">rewrite</span>every fingerprint matches</td><td class="out">no batch</td></tr>
+        <tr><td>Calls <code>removeAll()</code> on keys <code>b</code> and <code>a</code></td><td><span class="tag rw">rewrite</span>every key is gone</td><td class="out"><code>.externalKeys(["a", "b"])</code><span class="why">Keys that are gone come sorted.</span></td></tr>
+        <tr><td>Writes anything while this store has no fingerprints</td><td><span class="tag wh">fallback</span>nothing to compare with</td><td class="out"><code>.wholeStore(.externalChange)</code></td></tr>
+        <tr><td>Writes anything, and this store runs on the C++ engine</td><td><span class="tag wh">fallback</span>the C++ core only reports that something changed</td><td class="out"><code>.wholeStore(.externalChange)</code></td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+</section>
+
+</main>
+<footer>Drawn from the <code>t3/external-change-keys</code> branch (PR #3).</footer>
+<script>
+(function () {
+  "use strict";
+  function X(b) { return '<span class="fk ex">bytes</span>' + b; }
+  function Y(b) { return '<span class="fk hs">hash</span>' + b; }
+  var H = { a1: X("01 31"), b2: X("01 32"), c3: Y("0x19d8…"), a9: X("01 39"), d5: X("05"), c4: Y("0xf10c…") };
+  var C3 = '"Hello, world"', C4 = '"Hello, there"';
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function rec(k, v, who, extra) { var r = { k: k, v: v, who: who || "" }; for (var x in extra || {}) r[x] = extra[x]; return r; }
+  var BADGE = { add: "added", upd: "updated", del: "removed", same: "same", diff: "differs" };
+
+  // ---------- Step by step ----------
+  var base = [rec("a", '"1"'), rec("b", '"2"'), rec("c", C3)];
+  var appended = base.concat([rec("a", '"9"', "a"), rec("b", null, "a", { rm: true })]);
+  var appendedRead = base.concat([rec("a", '"9"', "a", { read: true }), rec("b", null, "a", { rm: true, read: true })]);
+  var withD = appended.concat([rec("d", "5", "b")]);
+  var rewritten = [rec("a", '"9"'), rec("c", C4, "a"), rec("d", "5")];
+  var rewrittenRead = rewritten.map(function (r) { var c = Object.assign({}, r); c.read = true; return c; });
+  var t0 = [{ k: "a", h: H.a1, of: '"1"' }, { k: "b", h: H.b2, of: '"2"' }, { k: "c", h: H.c3, of: C3 }];
+  var t1 = [{ k: "a", h: H.a9, of: '"9"' }, { k: "c", h: H.c3, of: C3 }];
+  var t2 = t1.concat([{ k: "d", h: H.d5, of: "5" }]);
+  var m1 = { seq: 1, size: 26, crc: "0x3f1a…" }, m2 = { seq: 1, size: 34, crc: "0x8be0…" };
+  var m3 = { seq: 1, size: 38, crc: "0x41c7…" }, m4 = { seq: 2, size: 25, crc: "0x9d02…" };
+  var b1 = { from: "A", text: '.externalKeys(["a", "b"])' };
+  var b2 = { from: "B", text: '.localKeys(["d"])' };
+  var b3 = { from: "A", text: '.externalKeys(["c"])' };
+
+  var steps = [
+    {
+      title: "Two processes share a store",
+      text: "Process A writes the store, and it may run either core. Process B runs the Swift engine, and something in it is subscribed, so B keeps a table of each key's value fingerprint: the value's stored bytes themselves when there are at most seven, and a hash of them otherwise, looked up by the key's name. B has read the whole file, so what it loaded matches the meta file.",
+      a: null, recs: base, mark: 3, meta: m1,
+      b: { op: null, loaded: m1, table: t0 }, out: []
+    },
+    {
+      title: "A writes two keys",
+      text: "A sets a and removes b. MMKV appends one record per write (a removal is a record with no value) and updates the meta file. That is all A does: it sends B nothing, and it writes no list of keys anywhere.",
+      a: 'store.set("9", forKey: "a")\nstore.removeValue(forKey: "b")',
+      recs: appended, mark: 3, meta: m2, metaChg: ["size", "crc"],
+      b: { op: null, loaded: m1, table: t0 }, out: []
+    },
+    {
+      title: "B's next operation checks the meta file",
+      text: "Every read or write in B starts by comparing the meta file with what B loaded. MMKV has always done this. The sequence is the same, but the size and CRC changed, so A appended records.",
+      a: null, recs: appended, mark: 3, meta: m2,
+      b: { op: 'store.value(forKey: "c")', loaded: m1, cmp: m2, verdict: "Same sequence, more data: A appended records.", vc: "var(--ask)", table: t0 }, out: []
+    },
+    {
+      title: "B reads only the new bytes",
+      text: "This is MMKV's partial load. B reads from where it stopped (byte 26) to the new end (byte 34), and checks those bytes against the CRC. They match, so B's index now includes A's records.",
+      a: null, recs: appendedRead, mark: 5, meta: m2,
+      b: { op: 'store.value(forKey: "c")', loaded: m2, table: t0 }, out: []
+    },
+    {
+      title: "B reads the new records' keys",
+      text: "The new records are exactly what A wrote, so their keys are the keys that changed: a and b. B updates their fingerprints: a's becomes the bytes of \"9\", and b, which no longer has a value, leaves the table. In an encrypted store, B starts decrypting at the byte where it stopped.",
+      a: null, recs: appendedRead, mark: 5, meta: m2,
+      b: {
+        op: 'store.value(forKey: "c")', loaded: m2,
+        table: [{ k: "a", h: H.a9, of: '"9"', st: "upd" }, { k: "b", h: H.b2, of: '"2"', st: "del" }, { k: "c", h: H.c3, of: C3 }],
+        verdict: "Changed keys: <code>a</code>, <code>b</code>", vc: "var(--find)"
+      }, out: []
+    },
+    {
+      title: "The listener is told",
+      text: "The batch waits until B's operation ends, and then every listener receives it. Here the read of c noticed the change, so the batch arrives as that read returns. Merging happens here too: external keys that are noticed before delivery wait as one batch.",
+      a: null, recs: appended, mark: 5, meta: m2,
+      b: { op: null, loaded: m2, table: t1 }, out: [b1], fresh: 0
+    },
+    {
+      title: "B writes a key of its own",
+      text: "B's own writes append records too. While B holds the exclusive file lock, and before the record is encrypted, B records d's fingerprint, here the value's one byte itself, so the table stays current without rereading anything. Listeners receive this as a local change.",
+      a: null, recs: withD, mark: 6, meta: m3, metaChg: ["size", "crc"],
+      b: {
+        op: 'store.set(5, forKey: "d")', loaded: m3,
+        table: t1.concat([{ k: "d", h: H.d5, of: "5", st: "add" }])
+      }, out: [b1, b2], fresh: 1
+    },
+    {
+      title: "A rewrites the whole file",
+      text: "A sets c, but the file is full, so MMKV compacts it: it writes only each key's latest value into the file and starts a new sequence. The records B read are gone, so there is nothing left for B to scan.",
+      a: 'store.set("Hello, there", forKey: "c")\n<span class="cm">// the file is full: compact it</span>',
+      recs: rewritten, mark: null, rewrote: true, meta: m4, metaChg: ["seq", "size", "crc"],
+      b: { op: null, loaded: m3, table: t2 }, out: [b1, b2]
+    },
+    {
+      title: "B sees a new sequence",
+      text: "At B's next check, the sequence has changed, so A rewrote the file. B does a full reload, as MMKV always does, but first it sets its fingerprints aside.",
+      a: null, recs: rewritten, mark: null, rewrote: true, meta: m4,
+      b: { op: "store.checkForExternalChanges()", loaded: m3, cmp: m4, verdict: "New sequence: A rewrote the file. B reloads all of it.", vc: "var(--ask)", table: t2, tableLabel: "fingerprints by key, set aside" }, out: [b1, b2]
+    },
+    {
+      title: "B compares every value's fingerprint",
+      text: "B fingerprints every value it just loaded and compares each one with the fingerprint the same key had before. a and d are short, so their fingerprints are their bytes, and they match exactly. c is long, so its fingerprints are hashes, and they differ, so c is the key A changed. A key that had a fingerprint before but has no value now would be reported too, after the others, sorted.",
+      a: null, recs: rewrittenRead, mark: 3, rewrote: true, meta: m4,
+      b: {
+        op: "store.checkForExternalChanges()", loaded: m4, before: true,
+        table: [{ k: "a", was: H.a9, h: H.a9, st: "same" }, { k: "c", was: H.c3, h: H.c4, st: "diff" }, { k: "d", was: H.d5, h: H.d5, st: "same" }],
+        verdict: "Changed keys: <code>c</code>", vc: "var(--find)"
+      }, out: [b1, b2]
+    },
+    {
+      title: "The listener is told",
+      text: "Only c is reported. Had the compaction changed no value, B would deliver no batch at all. Without fingerprints to compare against, the most B could report is .wholeStore(.externalChange).",
+      a: null, recs: rewritten, mark: 3, rewrote: true, meta: m4,
+      b: { op: null, loaded: m4, table: [{ k: "a", h: H.a9, of: '"9"' }, { k: "c", h: H.c4, of: C4 }, { k: "d", h: H.d5, of: "5" }] },
+      out: [b1, b2, b3], fresh: 2
+    }
+  ];
+
+  function recHTML(r) {
+    var cls = "rec " + r.who + (r.read ? " read" : "");
+    var body = r.rm ? '<span class="rm">remove</span> ' + esc(r.k) : esc(r.k) + " = " + esc(r.v);
+    return '<span class="' + cls + '">' + body + "</span>";
+  }
+  function metaHTML(m, chg, cmp) {
+    var rows = [["sequence", "seq"], ["actualSize", "size"], ["CRC", "crc"]];
+    return '<div class="kv">' + rows.map(function (r) {
+      var v = m[r[1]] + (r[1] === "size" ? " bytes" : "");
+      var hot = chg && chg.indexOf(r[1]) >= 0;
+      var mark = "";
+      if (cmp) mark = cmp[r[1]] === m[r[1]] ? '<span class="ok">✓ same</span>' : '<span class="bad">✗ now ' + esc(cmp[r[1]]) + "</span>";
+      return '<span class="k">' + r[0] + '</span><span class="' + (hot ? "chg" : "") + '">' + esc(v) + "</span><span>" + mark + "</span>";
+    }).join("") + "</div>";
+  }
+  function tableHTML(rows, before) {
+    if (!rows.length) return '<div class="empty">empty</div>';
+    var head = before
+      ? "<tr><th>key</th><th>fingerprint before</th><th>fingerprint now</th><th></th></tr>"
+      : "<tr><th>key</th><th>fingerprint</th><th>of value</th><th></th></tr>";
+    return '<div class="htwrap"><table class="ht"><thead>' + head + "</thead><tbody>" + rows.map(function (r) {
+      var badge = r.st ? '<span class="badge ' + r.st + '">' + BADGE[r.st] + "</span>" : "";
+      var mid = before ? "<td>" + r.was + "</td><td>" + r.h + "</td>" : "<td>" + r.h + '</td><td class="of">' + esc(r.of) + "</td>";
+      return '<tr class="' + (r.st || "") + '"><td>' + esc(r.k) + "</td>" + mid + '<td class="bd">' + badge + "</td></tr>";
+    }).join("") + "</tbody></table></div>";
+  }
+
+  var cur = 0;
+  var el = function (id) { return document.getElementById(id); };
+  var dots = el("st-dots");
+  steps.forEach(function (_, i) {
+    var b = document.createElement("button");
+    b.type = "button"; b.textContent = i + 1; b.setAttribute("aria-label", "Step " + (i + 1));
+    b.addEventListener("click", function () { show(i); });
+    dots.appendChild(b);
+  });
+
+  function show(i) {
+    cur = Math.max(0, Math.min(steps.length - 1, i));
+    var s = steps[cur];
+    el("st-num").textContent = "STEP " + (cur + 1) + " OF " + steps.length;
+    el("st-title").textContent = s.title;
+    el("st-text").textContent = s.text;
+    el("st-prev").disabled = cur === 0;
+    el("st-next").disabled = cur === steps.length - 1;
+    Array.prototype.forEach.call(dots.children, function (d, j) {
+      d.className = j === cur ? "on" : j < cur ? "done" : "";
+      d.setAttribute("aria-current", j === cur ? "step" : "false");
+    });
+
+    el("st-a").innerHTML = s.a
+      ? '<div class="action">' + s.a.split("\n").map(function (l) { return l.indexOf("<span") === 0 ? l : esc(l); }).join("\n") + "</div>"
+      : '<div class="idle">idle</div>';
+
+    var recs = s.recs.map(recHTML);
+    if (s.mark != null) recs.splice(s.mark, 0, '<span class="mark">B has read to here</span>');
+    var f = '<div class="sub">data file' + (s.rewrote ? " · rewritten, sequence 2" : "") + '</div><div class="recs">' + recs.join("") + "</div>";
+    if (s.rewrote && s.mark == null) f += '<div class="filenote">Every record B read is gone. The new file holds each key\'s latest value once.</div>';
+    f += '<div class="sub">.crc meta file</div>' + metaHTML(s.meta, s.metaChg);
+    el("st-files").innerHTML = f;
+
+    var b = s.b, h = "";
+    h += '<div class="sub">running</div>' + (b.op ? '<div class="action">' + esc(b.op) + "</div>" : '<div class="idle">between operations</div>');
+    h += '<div class="sub">what B loaded' + (b.cmp ? ", against the meta file" : "") + "</div>" + metaHTML(b.loaded, null, b.cmp);
+    if (b.verdict) h += '<div class="verdict" style="--c:' + b.vc + '">' + b.verdict + "</div>";
+    h += '<div class="sub">' + (b.tableLabel || "value fingerprints, by key") + "</div>" + tableHTML(b.table, b.before);
+    el("st-b").innerHTML = h;
+
+    el("st-out").innerHTML = s.out.length
+      ? '<div class="batches">' + s.out.map(function (o, j) {
+          return '<span class="batch' + (j === s.fresh ? " new" : "") + '"><span class="from">' + (o.from === "A" ? "from A" : "B's own") + "</span>" + esc(o.text) + "</span>";
+        }).join("") + "</div>"
+      : '<div class="empty">nothing yet</div>';
+  }
+  el("st-prev").addEventListener("click", function () { show(cur - 1); });
+  el("st-next").addEventListener("click", function () { show(cur + 1); });
+  document.addEventListener("keydown", function (e) {
+    if (e.altKey || e.metaKey || e.ctrlKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    if (e.key === "ArrowRight") { show(cur + 1); e.preventDefault(); }
+    if (e.key === "ArrowLeft") { show(cur - 1); e.preventDefault(); }
+  });
+  var start = parseInt((location.hash.match(/^#step-(\d+)$/) || [])[1], 10);
+  show(start ? start - 1 : 0);
+
+  // ---------- Fingerprint table timeline ----------
+  var C = { A: "var(--writer)", B: "var(--mine)" };
+  var ST = {
+    off: ["not tracking", "var(--dim)"], empty: ["tracking, no table yet", "var(--mmkv)"],
+    current: ["table current", "var(--find)"], dropped: ["table dropped", "var(--whole)"]
+  };
+  var events = [
+    { who: "B", title: "Subscribes to the store", text: "The first subscription to a multi-process store turns tracking on. Before that, B keeps no table.", st: "empty", rows: [] },
+    { who: "B", title: "The subscribe call ends", text: "B takes the shared file lock, checks that the meta file still matches what it loaded, and fingerprints the value of every key in its index.", st: "current",
+      rows: [{ k: "a", h: H.a1, of: '"1"', st: "add" }, { k: "b", h: H.b2, of: '"2"', st: "add" }, { k: "c", h: H.c3, of: C3, st: "add" }] },
+    { who: "B", title: "Sets d = 5", text: "While B holds the exclusive file lock, and before the record is encrypted, B records d's fingerprint. Its own writes never make it reread the file.", st: "current",
+      rows: [{ k: "a", h: H.a1, of: '"1"' }, { k: "b", h: H.b2, of: '"2"' }, { k: "c", h: H.c3, of: C3 }, { k: "d", h: H.d5, of: "5", st: "add" }] },
+    { who: "A", title: 'Sets a = "9" and removes b', text: "At B's next operation, the partial load reads A's records. Each of those keys gets its new value's fingerprint, and the removed key leaves the table. Those keys are what B reports.", st: "current",
+      rows: [{ k: "a", h: H.a9, of: '"9"', st: "upd" }, { k: "b", h: H.b2, of: '"2"', st: "del" }, { k: "c", h: H.c3, of: C3 }, { k: "d", h: H.d5, of: "5" }] },
+    { who: "B", title: "Trims or compacts the file itself", text: "When B rewrites the file, it drops the table rather than patching it, since a rewrite can change any record's bytes. B's own rewrite is not reported as external.", st: "dropped", rows: [] },
+    { who: "B", title: "That operation ends", text: "The table is built again from the index, under the shared lock, the same way as after subscribing.", st: "current",
+      rows: [{ k: "a", h: H.a9, of: '"9"', st: "add" }, { k: "c", h: H.c3, of: C3, st: "add" }, { k: "d", h: H.d5, of: "5", st: "add" }] },
+    { who: "A", title: 'Sets c = "Hello, there" and compacts', text: "At B's next operation, the full reload sets the old table aside, builds a new one, and compares the two. Only c differs, so only c is reported. The new table replaces the old one.", st: "current", before: true,
+      rows: [{ k: "a", was: H.a9, h: H.a9, st: "same" }, { k: "c", was: H.c3, h: H.c4, st: "diff" }, { k: "d", was: H.d5, h: H.d5, st: "same" }] },
+    { who: "B", title: "Closes, or releases its memory", text: "Tracking turns off and the table is freed. The next subscription starts again from the first row.", st: "off", rows: [] }
+  ];
+  el("tl").innerHTML = events.map(function (e, i) {
+    var st = ST[e.st];
+    var tbl = e.rows.length ? tableHTML(e.rows, e.before) : '<div class="empty">' + (e.st === "dropped" ? "no table: built again when the operation ends" : "no table") + "</div>";
+    return '<div class="ev" style="--c:' + C[e.who] + '"><div class="dot">' + (i + 1) + '</div>' +
+      '<div class="what"><span class="who">' + (e.who === "A" ? "another process" : "this process, B") + "</span><b>" + esc(e.title) + "</b><p>" + esc(e.text) + "</p></div>" +
+      '<div class="tbl"><span class="st" style="--c:' + st[1] + '">' + st[0] + "</span>" + tbl + "</div></div>";
+  }).join("");
+})();
+</script>
+</body>
+</html>
