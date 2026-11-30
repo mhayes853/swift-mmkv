@@ -27,7 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The MMKV core computes its checksums with the system zlib, and readelf is in binutils.
+      # The MMKV core computes its checksums with the system zlib. The C library is put together
+      # and checked with ld, ar, strip and readelf, which are in binutils.
       - name: Install zlib and binutils
         run: |
           apt-get update
@@ -36,18 +37,13 @@ jobs:
       - name: Test
         run: swift test ${{ matrix.traits }}
 
-      # glibc 2.41 and later refuse to load a shared library that asks for an executable stack,
-      # which one object without a .note.GNU-stack section is enough to make it do.
-      - name: Check the shared library does not ask for an executable stack
-        run: |
-          swift build ${{ matrix.traits }} --product SwiftMMKVCDynamic
-          library=$(swift build ${{ matrix.traits }} --show-bin-path)/libSwiftMMKVCDynamic.so
-          stack=$(readelf --program-headers --wide "$library" | grep GNU_STACK)
-          echo "$stack"
-          if echo "$stack" | grep -q 'RWE'; then
-            echo "The shared library asks for an executable stack." >&2
-            exit 1
-          fi
+      # A binding in another language links or loads the C interface as one library. The
+      # library is built without traits, so one of the two jobs is enough.
+      - name: Build the C library, and link a C program with it
+        if: matrix.traits == ''
+        run: Scripts/test-c-library.sh
+        env:
+          CC: clang
 
       # A symbol the core defines under its upstream name would collide with the copy of MMKV
       # that react-native-mmkv links into the same app.
@@ -105,6 +101,9 @@ jobs:
 
       - name: Test with swift-tagged and without Foundation
         run: swift test --traits Tagged
+
+      - name: Build the C library, and link a C program with it
+        run: Scripts/test-c-library.sh
 
       - name: Check core symbols are renamed
         run: Scripts/check-symbols.sh

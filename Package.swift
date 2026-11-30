@@ -143,8 +143,11 @@ let package = Package(
   products: [
     .library(name: "SwiftMMKV", targets: ["SwiftMMKV"]),
     .library(name: "SwiftMMKVC", targets: ["SwiftMMKVC"]),
-    // The same interface as a shared library, for a binding that loads it at run time.
-    .library(name: "SwiftMMKVCDynamic", type: .dynamic, targets: ["SwiftMMKVC"])
+    // The same interface as libraries of a fixed kind, for a binding in another language:
+    // shared to load at run time, and static to link into the binding's own binary.
+    // Scripts/build-c-library.sh builds either.
+    .library(name: "SwiftMMKVCDynamic", type: .dynamic, targets: ["SwiftMMKVC"]),
+    .library(name: "SwiftMMKVCStatic", type: .static, targets: ["SwiftMMKVC"])
   ],
   traits: [
     .default(enabledTraits: ["Foundation"]),
