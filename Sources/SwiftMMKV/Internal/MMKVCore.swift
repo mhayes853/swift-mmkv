@@ -355,13 +355,13 @@ extension MMKVCore {
   ///
   /// While the store is suspended, and once it is closed, `body` runs without the lock, and
   /// every operation in it is turned away.
-  func locked<R, E: Error>(_ body: () throws(E) -> R) throws(E) -> R {
+  func withLock<R, E: Error>(_ body: () throws(E) -> R) throws(E) -> R {
     self.lockExclusive()
     defer { self.unlockExclusive() }
     return try body()
   }
 
-  /// Takes the lock as ``locked(_:)`` does, until a matching ``unlockExclusive()`` on the same
+  /// Takes the lock as ``withLock(_:)`` does, until a matching ``unlockExclusive()`` on the same
   /// thread. While the store is suspended, and once it is closed, this takes nothing.
   func lockExclusive() {
     guard self.state.gate.enterScope() != nil else { return }
