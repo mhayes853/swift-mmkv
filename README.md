@@ -1137,7 +1137,8 @@ header documents each of them.
 A binding in another language uses the same interface as one library.
 [`Scripts/build-c-library.sh`](Scripts/build-c-library.sh) builds it as a shared library to load
 at run time, or with `--static` as a static library to link into the binding's own binary.
-[`BINDINGS.md`](BINDINGS.md) says what a binding provides.
+[`BINDINGS.md`](BINDINGS.md) says what a binding provides, and [`python`](python) holds the
+binding for Python.
 
 ```c
 #include "swiftmmkv.h"
@@ -1205,7 +1206,7 @@ the header declares is implemented.
 | macOS, iOS simulator | Built and tested |
 | iOS, tvOS, watchOS, visionOS devices | Built |
 | Android (arm64, x86_64) | Built |
-| Linux | Expected to work, not yet built or tested |
+| Linux (x86_64) | Built and tested |
 
 ## Known gaps
 
