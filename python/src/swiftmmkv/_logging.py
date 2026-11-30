@@ -87,21 +87,17 @@ def _log(
 
 _on_log: Final = _raw.swiftmmkv_log_callback(_log)
 
-
-def _no_release() -> object:
-    """A release function that is NULL: the handler's context is nothing to release."""
-    return _raw.swiftmmkv_context_release()
-
-
-def install() -> None:
-    """Sends MMKV's messages to this module, in place of standard error."""
-    _raw.swiftmmkv_log_set_handler(None, _on_log, _no_release())
-    atexit.register(_uninstall)
+# MMKV's messages come here, in place of standard error, from the moment the package is
+# imported. The handler's context is nothing to release, so its release function is NULL.
+_raw.swiftmmkv_log_set_handler(None, _on_log, _raw.swiftmmkv_context_release())
 
 
+@atexit.register
 def _uninstall() -> None:
     # A message that is logged while the interpreter shuts down must not call into it.
-    _raw.swiftmmkv_log_set_handler(None, _raw.swiftmmkv_log_callback(), _no_release())
+    _raw.swiftmmkv_log_set_handler(
+        None, _raw.swiftmmkv_log_callback(), _raw.swiftmmkv_context_release()
+    )
 
 
 def log_level() -> LogLevel:

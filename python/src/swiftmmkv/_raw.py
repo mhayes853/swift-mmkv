@@ -542,43 +542,39 @@ def c_string(text: str) -> bytes:
     return encoded
 
 
-def read_sized(read: Callable[[Any, int, Any], bool], *, terminated: bool = False) -> bytes | None:
+def read_sized(
+    function: Callable[..., Any], *arguments: Any, terminated: bool = False, outs: int = 0
+) -> bytes | None:
     """Makes a read of no fixed size, as "Buffers" in the header describes.
 
-    `read` is given a buffer, its capacity, and where to report the size of the value, and
-    returns whether there is a value. Nothing is copied into a buffer that is too small, so
-    the read is made again with the size that was reported. Another thread or process can
-    change the value in between, so the size of every read is checked, and not only the first.
+    `function` is called with `arguments`, and then a buffer, its capacity, and where to
+    report the size of the value. It returns false when there is no value, which is `None`
+    here. Nothing is copied into a buffer that is too small, so the read is made again with
+    the size that was reported. Another thread or process can change the value in between,
+    so the size of every read is checked, and not only the first.
 
     `terminated` is for a string, which is copied with a terminator its size does not count.
+    `outs` is how many more sizes the function reports after the first, which are dropped.
     """
     size = c_size_t()
+    extra = [ctypes.byref(c_size_t()) for _ in range(outs)]
     capacity = FIRST_CAPACITY
     while True:
         buffer = ctypes.create_string_buffer(capacity)
-        if not read(buffer, capacity, ctypes.byref(size)):
+        # A function that returns nothing always has a value.
+        if function(*arguments, buffer, capacity, ctypes.byref(size), *extra) is False:
             return None
-        needed = size.value + 1 if terminated else size.value
+        needed = size.value + terminated
         if needed <= capacity:
             return ctypes.string_at(buffer, size.value)
         capacity = needed
 
 
-def read_packed(read: Callable[[Any, int, Any, Any], bool]) -> list[str] | None:
-    """Reads a packed list of strings, as `read_sized` reads a value.
-
-    `read` is also given where to report the number of strings.
-    """
-    size = c_size_t()
-    count = c_size_t()
-    capacity = FIRST_CAPACITY
-    while True:
-        buffer = ctypes.create_string_buffer(capacity)
-        if not read(buffer, capacity, ctypes.byref(size), ctypes.byref(count)):
-            return None
-        if size.value <= capacity:
-            return unpack_strings(ctypes.string_at(buffer, size.value))
-        capacity = size.value
+def read_packed(function: Callable[..., Any], *arguments: Any) -> list[str] | None:
+    """Reads a packed list of strings, as `read_sized` reads a value. The function also
+    reports the number of strings, which the list's size already says."""
+    packed = read_sized(function, *arguments, outs=1)
+    return None if packed is None else unpack_strings(packed)
 
 
 def pack_strings(strings: Iterable[str]) -> bytes:

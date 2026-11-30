@@ -4,20 +4,11 @@ from __future__ import annotations
 
 import os
 from ctypes import byref, c_bool, c_size_t
-from typing import TYPE_CHECKING, Any, Self, final
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Self, Unpack, final
 
 from . import _raw
-from ._configuration import (
-    Configuration,
-    Encryption,
-    Expiry,
-    ExpiryLike,
-    FileProtection,
-    Mode,
-    Recovery,
-    StoreID,
-    StrPath,
-)
+from ._configuration import Configuration, Options, StoreID, StrPath
 from ._errors import check
 
 if TYPE_CHECKING:
@@ -29,6 +20,7 @@ def _c_path(path: StrPath) -> bytes:
 
 
 @final
+@dataclass(frozen=True, slots=True, init=False)
 class Directory(os.PathLike[str]):
     """A directory that holds the files of stores.
 
@@ -46,13 +38,14 @@ class Directory(os.PathLike[str]):
     `Store` object over it has since been let go of.
     """
 
-    __slots__ = ("_c_path", "_path")
+    #: The directory's path.
+    path: str
 
     def __init__(self, path: StrPath, /) -> None:
-        self._path = os.fspath(path)
-        if not isinstance(self._path, str):
+        path = os.fspath(path)
+        if not isinstance(path, str):
             raise TypeError("A directory's path is a str, or a path of one.")
-        self._c_path = _raw.c_string(self._path)
+        object.__setattr__(self, "path", path)
 
     @classmethod
     def temporary(cls) -> Self:
@@ -61,55 +54,27 @@ class Directory(os.PathLike[str]):
         return cls(Configuration.temporary().directory)
 
     @property
-    def path(self) -> str:
-        """The directory's path."""
-        return self._path
+    def _c_path(self) -> bytes:
+        return _raw.c_string(self.path)
 
     def __fspath__(self) -> str:
-        return self._path
+        return self.path
 
-    def open(
-        self,
-        *,
-        mode: Mode,
-        id: StoreID | str = StoreID.DEFAULT,
-        read_only: bool = False,
-        encryption: Encryption | None = None,
-        expected_capacity: int = 0,
-        recovery: Recovery = Recovery.DISCARD,
-        compare_before_set: bool = False,
-        item_size_limit: int | None = None,
-        file_protection: FileProtection = FileProtection.COMPLETE_UNTIL_FIRST_USER_AUTHENTICATION,
-        default_expiry: ExpiryLike = Expiry.NEVER,
-    ) -> Store:
+    def open(self, **options: Unpack[Options]) -> Store:
         """Opens a store in this directory, as `swiftmmkv.open` does."""
         from ._store import open
 
-        return open(
-            self._path,
-            mode=mode,
-            id=id,
-            read_only=read_only,
-            encryption=encryption,
-            expected_capacity=expected_capacity,
-            recovery=recovery,
-            compare_before_set=compare_before_set,
-            item_size_limit=item_size_limit,
-            file_protection=file_protection,
-            default_expiry=default_expiry,
-        )
+        return open(self.path, **options)
 
     def contains_store(self, id: StoreID | str = StoreID.DEFAULT, /) -> bool:
         """Whether the directory holds a store with this identifier, which it does once the
         store has been opened."""
-        contains: bool = _raw.swiftmmkv_directory_contains_store(self._c_path, _raw.c_string(id))
-        return contains
+        return bool(_raw.swiftmmkv_directory_contains_store(self._c_path, _raw.c_string(id)))
 
     def is_store_valid(self, id: StoreID | str = StoreID.DEFAULT, /) -> bool:
         """Whether the store with this identifier has files whose contents match their
         checksum."""
-        valid: bool = _raw.swiftmmkv_directory_is_store_valid(self._c_path, _raw.c_string(id))
-        return valid
+        return bool(_raw.swiftmmkv_directory_is_store_valid(self._c_path, _raw.c_string(id)))
 
     def remove_store(self, id: StoreID | str = StoreID.DEFAULT, /) -> bool:
         """Deletes a store's files, and returns whether there were any.
@@ -174,17 +139,3 @@ class Directory(os.PathLike[str]):
             _raw.swiftmmkv_directory_restore_all_stores(self._c_path, _c_path(backup), byref(count))
         )
         return count.value
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, Directory):
-            return NotImplemented
-        return self._path == other._path
-
-    def __hash__(self) -> int:
-        return hash(self._path)
-
-    def __repr__(self) -> str:
-        return f"Directory({self._path!r})"
-
-    def __reduce__(self) -> tuple[Any, ...]:
-        return (Directory, (self._path,))

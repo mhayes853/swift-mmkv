@@ -157,8 +157,8 @@ class DefaultedKey[T](Key[T]):
         assert isinstance(other, DefaultedKey)
         return bool(self.default == other.default)
 
-    def __hash__(self) -> int:
-        return super().__hash__()
+    # Defining `__eq__` would otherwise leave the class without a hash.
+    __hash__ = Key.__hash__
 
     def __repr__(self) -> str:
         return f"Key({self.name!r}, {self.converter!r}, default={self.default!r})"
@@ -169,6 +169,15 @@ class DefaultedKey[T](Key[T]):
 
 def _restore_defaulted_key(name: str, converter: Converter[Any], default: Any) -> Any:
     return Key(name, converter, default=default)
+
+
+def name_of(key: str | Key[Any]) -> tuple[str, bytes]:
+    """The name of a string key or a typed one, as a `str` and as the library takes it."""
+    if isinstance(key, Key):
+        return key.name, key._c_name
+    if isinstance(key, str):
+        return key, _raw.c_string(key)
+    raise TypeError(f"A key is a str or a Key, and not {type(key).__name__!r}.")
 
 
 class Fields:

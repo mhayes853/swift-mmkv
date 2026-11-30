@@ -2,91 +2,72 @@
 
 from __future__ import annotations
 
-import builtins
 import os
 import threading
 import weakref
+from collections import Counter
 from collections.abc import AsyncIterator, Buffer, Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager
-from ctypes import byref, c_bool, c_size_t, c_void_p
-from typing import Any, Self, final, overload
+from contextlib import contextmanager
+from ctypes import byref, c_bool, c_void_p
+from typing import Any, Self, Unpack, final, overload
 
 from . import _changes, _raw
-from ._changes import ChangeBatch, Subscription, name_of
+from ._changes import ChangeBatch, Subscription
 from ._configuration import (
     Configuration,
     Encryption,
-    Expiry,
     ExpiryLike,
-    FileProtection,
-    Mode,
-    Recovery,
+    Options,
     StoreID,
     StrPath,
     expiry_bits,
     make_configuration_handle,
 )
-from ._converters import Reader, TypeSpec, Writer, converter_for_value, converter_of
+from ._converters import Converter, Reader, TypeSpec, Writer, converter_for_value, converter_of
 from ._directory import Directory
 from ._errors import check
-from ._keys import MISSING, DefaultedKey, Key
+from ._keys import MISSING, DefaultedKey, Key, name_of
 
 #: The values a write stores without being told their type.
 type Plain = bool | int | float | str | Buffer | Sequence[str]
 
-# MARK: - Exclusive access, by thread
-#
-# The header forbids closing or suspending a store from inside its exclusive lock. The lock
-# belongs to the store's files and not to a handle, so what a thread holds is counted by
-# files, for every `Store` over them.
 
-_thread = threading.local()
+class _Held(threading.local):
+    """How many times the calling thread holds the exclusive lock of each store.
 
+    The header forbids closing or suspending a store from inside its exclusive lock. The
+    lock belongs to the store's files and not to a handle, so what a thread holds is counted
+    by files, for every `Store` over them.
+    """
 
-def _held(files: tuple[str, str]) -> int:
-    """How many times the calling thread holds the exclusive lock of `files`."""
-    depths: dict[tuple[str, str], int] | None = getattr(_thread, "depths", None)
-    return 0 if depths is None else depths.get(files, 0)
+    def __init__(self) -> None:
+        self.depths: Counter[tuple[str, str]] = Counter()
 
-
-def _hold(files: tuple[str, str], change: int) -> None:
-    depths: dict[tuple[str, str], int] | None = getattr(_thread, "depths", None)
-    if depths is None:
-        depths = _thread.depths = {}
-    depth = depths.get(files, 0) + change
-    if depth > 0:
-        depths[files] = depth
-    else:
-        depths.pop(files, None)
+    def change(self, files: tuple[str, str], by: int) -> None:
+        self.depths[files] += by
+        if not self.depths[files]:
+            del self.depths[files]
 
 
-@final
-class _Locked:
-    """The context manager `Store.locked` returns."""
+_held = _Held()
 
-    __slots__ = ("_store", "_threads")
 
-    def __init__(self, store: Store) -> None:
-        self._store = store
-        #: The thread of each time this was entered and not yet left.
-        self._threads: list[int] = []
+def _typed(key: Any, type: Any) -> tuple[str, bytes, Converter[Any], Any]:
+    """The name of a key as a `str` and as the library takes it, the converter of its value,
+    and what it reads as when it has no value.
 
-    def __enter__(self) -> None:
-        store = self._store
-        _raw.swiftmmkv_store_lock_exclusive(store._handle)
-        _hold(store._files, 1)
-        self._threads.append(threading.get_ident())
-
-    def __exit__(self, *exc: object) -> None:
-        store = self._store
-        if not self._threads or self._threads[-1] != threading.get_ident():
-            raise RuntimeError(
-                "A store's exclusive lock must be given up on the thread that took it."
-            )
-        self._threads.pop()
-        _hold(store._files, -1)
-        # Listeners are told from inside this call, once the thread holds the lock no more.
-        _raw.swiftmmkv_store_unlock_exclusive(store._handle)
+    A typed key says all of that itself, and a string key has `type` say how.
+    """
+    if isinstance(key, Key):
+        if type is not MISSING:
+            raise TypeError("A typed key already says how its value is stored.")
+        return key.name, key._c_name, key.converter, getattr(key, "default", None)
+    if type is MISSING:
+        raise TypeError(
+            "A string key needs the type of its value, as in store.get(key, str), because a "
+            "store's file records no types."
+        )
+    return *name_of(key), converter_of(type), None
 
 
 @final
@@ -187,8 +168,7 @@ class Store:
     def closed(self) -> bool:
         """Whether the store has been closed, through this `Store` or another over its
         files."""
-        closed: bool = _raw.swiftmmkv_store_is_closed(self._handle)
-        return closed
+        return bool(_raw.swiftmmkv_store_is_closed(self._handle))
 
     def __enter__(self) -> Self:
         return self
@@ -197,7 +177,7 @@ class Store:
         self.close()
 
     def _refuse_inside_lock(self, what: str) -> None:
-        if _held(self._files):
+        if _held.depths[self._files] > 0:
             raise RuntimeError(
                 f"A store cannot be {what} inside its own exclusive lock. Leave the "
                 "`with store.locked():` block first."
@@ -251,14 +231,9 @@ class Store:
         a value that is not of the type named, `OverflowError` for a number the type cannot
         hold, and `ValueError` for a key that contains U+0000.
         """
-        if isinstance(key, Key):
-            if type is not MISSING:
-                raise TypeError("A typed key already says how its value is stored.")
-            name, c_key = key.name, key._c_name
-            converter = key.converter
-        else:
-            name, c_key = name_of(key)
-            converter = converter_for_value(value) if type is MISSING else converter_of(type)
+        if type is MISSING and not isinstance(key, Key):
+            type = converter_for_value(value)
+        name, c_key, converter, _ = _typed(key, type)
         return bool(converter.write(Writer(self, name, c_key, expiry_bits(expiry)), value))
 
     # MARK: - Reads
@@ -294,36 +269,16 @@ class Store:
         type reads as a wrong value or as `None`, and not as an error. What a converter
         raises, such as `json.JSONDecodeError` from `swiftmmkv.JSON`, is raised from here.
         """
-        return self._get(key, type, default)
-
-    def _get(self, key: Any, type: Any, default: Any) -> Any:
-        if isinstance(key, Key):
-            if type is not MISSING:
-                raise TypeError("A typed key already says how its value is read.")
-            value = key.converter.read(Reader(self, key.name, key._c_name))
-            if value is not None:
-                return value
-            if default is not MISSING:
-                return default
-            return key.default if isinstance(key, DefaultedKey) else None
-        if type is MISSING:
-            raise TypeError(
-                "A read names the type of its value, as in store.get(key, str), because a "
-                "store's file records no types."
-            )
-        name, c_key = name_of(key)
-        value = converter_of(type).read(Reader(self, name, c_key))
-        if value is None and default is not MISSING:
-            return default
-        return value
+        name, c_key, converter, key_default = _typed(key, type)
+        value = converter.read(Reader(self, name, c_key))
+        if value is not None:
+            return value
+        return key_default if default is MISSING else default
 
     def value_size(self, key: str | Key[Any], /) -> int | None:
         """The length in bytes of the string or bytes under `key`, without reading them, or
         `None` if the key has no value."""
-        _, c_key = name_of(key)
-        out = c_size_t()
-        found = _raw.swiftmmkv_store_value_size(self._handle, c_key, byref(out))
-        return out.value if found else None
+        return Reader(self, *name_of(key)).size()
 
     # MARK: - Subscripts
 
@@ -342,7 +297,7 @@ class Store:
                 "A subscript takes a typed key, because a store's file records no types. "
                 "Read a string key with store.get(key, type)."
             )
-        value = self._get(key, MISSING, MISSING)
+        value = self.get(key)
         if value is None:
             raise KeyError(key.name)
         return value
@@ -371,13 +326,11 @@ class Store:
         except ValueError:
             # A name with U+0000 in it, which no key of a store has.
             return False
-        contains: bool = _raw.swiftmmkv_store_contains(self._handle, c_key)
-        return contains
+        return bool(_raw.swiftmmkv_store_contains(self._handle, c_key))
 
     def __len__(self) -> int:
         """The number of keys in the store."""
-        count: int = _raw.swiftmmkv_store_count(self._handle)
-        return count
+        return int(_raw.swiftmmkv_store_count(self._handle))
 
     def __iter__(self) -> Iterator[str]:
         """Iterates over the keys the store has now, in no particular order."""
@@ -393,23 +346,14 @@ class Store:
 
         The result is a copy, which later changes to the store leave alone.
         """
-        handle = self._handle
         if under is None:
-            keys = _raw.read_packed(
-                lambda buffer, capacity, size, count: (
-                    _raw.swiftmmkv_store_keys(handle, buffer, capacity, size, count),
-                    True,
-                )[1]
-            )
+            keys = _raw.read_packed(_raw.swiftmmkv_store_keys, self._handle)
         else:
-            c_under, c_separator = _raw.c_string(under), _raw.c_string(separator)
             keys = _raw.read_packed(
-                lambda buffer, capacity, size, count: (
-                    _raw.swiftmmkv_store_keys_under(
-                        handle, c_under, c_separator, buffer, capacity, size, count
-                    ),
-                    True,
-                )[1]
+                _raw.swiftmmkv_store_keys_under,
+                self._handle,
+                _raw.c_string(under),
+                _raw.c_string(separator),
             )
         return frozenset(keys or ())
 
@@ -420,9 +364,7 @@ class Store:
 
         The result is `False` for a key that had no value, and when the store turns the
         removal away, as it does a write."""
-        _, c_key = name_of(key)
-        removed: bool = _raw.swiftmmkv_store_remove(self._handle, c_key)
-        return removed
+        return bool(_raw.swiftmmkv_store_remove(self._handle, name_of(key)[1]))
 
     def remove_many(self, keys: Iterable[str | Key[Any]], /) -> None:
         """Removes the values of `keys`, all at once, as one operation."""
@@ -450,13 +392,13 @@ class Store:
         store already has, and returns the number of keys copied. The two stores may differ
         in mode and encryption."""
         if not isinstance(source, Store):
-            raise TypeError(f"A Store was expected, and not {builtins.type(source).__name__!r}.")
-        count: int = _raw.swiftmmkv_store_import_all(self._handle, source._handle)
-        return count
+            raise TypeError(f"A Store was expected, and not {type(source).__name__!r}.")
+        return int(_raw.swiftmmkv_store_import_all(self._handle, source._handle))
 
     # MARK: - Exclusive access
 
-    def locked(self) -> AbstractContextManager[None]:
+    @contextmanager
+    def locked(self) -> Iterator[bool]:
         """A context manager that holds exclusive access to the store for its block.
 
         ::
@@ -475,12 +417,35 @@ class Store:
         `with` as usual, after the lock is given up, and the keys written by then stay
         written.
 
-        The lock is recursive, so blocks can nest. A block must be left on the thread that
-        entered it, so do not hold one across an `await` or a `yield`. Closing or suspending
-        the store inside a block raises `RuntimeError`. While the store is suspended, and
-        once it is closed, the block takes nothing and every operation in it is turned away.
+        The lock is recursive, so blocks can nest. It belongs to the thread that took it,
+        so do not hold a block across an `await` or a `yield`: a block that is left on
+        another thread raises `RuntimeError`, and the first thread goes on holding the
+        lock. Closing or suspending the store inside a block raises `RuntimeError` too.
+
+        While the store is suspended, and once it is closed, the block takes nothing and
+        every operation in it is turned away. The `with` gives whether the lock was taken,
+        to tell the two apart::
+
+            with store.locked() as is_locked:
+                if is_locked:
+                    ...
         """
-        return _Locked(self)
+        files = self._files
+        is_locked = bool(_raw.swiftmmkv_store_lock_exclusive(self._handle))
+        _held.change(files, is_locked)
+        try:
+            yield is_locked
+        finally:
+            if is_locked:
+                # Counted before the unlock, which tells listeners from inside it, when
+                # the thread may hold the lock no more.
+                _held.change(files, -1)
+                if not _raw.swiftmmkv_store_unlock_exclusive(self._handle):
+                    _held.change(files, 1)
+                    raise RuntimeError(
+                        "A store's exclusive lock must be given up on the thread that took "
+                        "it. The thread that took this one still holds it."
+                    )
 
     # MARK: - Batches
 
@@ -517,14 +482,9 @@ class Store:
         batch is not atomic if the process is killed during it: the values written by then
         are kept.
         """
-        stored = True
         with self.locked():
-            for key, value in values.items():
-                if type is MISSING:
-                    stored = self.set(key, value, expiry=expiry) and stored
-                else:
-                    stored = self.set(key, value, type, expiry=expiry) and stored
-        return stored
+            # A list, so that every value is written even after one is turned away.
+            return all([self.set(key, value, type, expiry=expiry) for key, value in values.items()])
 
     def get_many[T](self, keys: Iterable[str], type: TypeSpec[T], /) -> dict[str, T]:
         """The values of several keys of one type, read under one lock. A key with no value
@@ -634,21 +594,17 @@ class Store:
         from here and nothing is subscribed, and the error of a later one is handed to
         `sys.unraisablehook`.
         """
-        if isinstance(key, Key):
-            if len(arguments) != 1:
-                raise TypeError("observe takes a typed key and a listener.")
-            (on_value,) = arguments
-            converter = key.converter
-            default = key.default if isinstance(key, DefaultedKey) else None
-        else:
-            if len(arguments) != 2:
-                raise TypeError("observe takes a key, the type of its value, and a listener.")
-            type, on_value = arguments
-            converter = converter_of(type)
-            default = None
+        if len(arguments) != (1 if isinstance(key, Key) else 2):
+            raise TypeError(
+                "observe takes a typed key and a listener, or a string key, the type of its "
+                "value, and a listener."
+            )
+        on_value = arguments[-1]
         if not callable(on_value):
             raise TypeError("A listener must be callable.")
-        name, c_key = name_of(key)
+        name, c_key, converter, default = _typed(
+            key, arguments[0] if len(arguments) == 2 else MISSING
+        )
 
         def deliver() -> None:
             try:
@@ -657,8 +613,8 @@ class Store:
                 if on_error is None:
                     raise
                 on_error(error)
-                return
-            on_value(default if value is None else value)
+            else:
+                on_value(default if value is None else value)
 
         subscription = self.subscribe(lambda batch: deliver(), key=key)
         try:
@@ -717,17 +673,7 @@ class Store:
 
         The key is followed until the iterator is let go of, or its `aclose` is awaited.
         """
-        if isinstance(key, Key):
-            if type is not MISSING:
-                raise TypeError("A typed key already says how its value is read.")
-            converter = key.converter
-            default = key.default if isinstance(key, DefaultedKey) else MISSING
-        else:
-            if type is MISSING:
-                raise TypeError("values takes a key and the type of its value.")
-            converter = converter_of(type)
-            default = MISSING
-        name, c_key = name_of(key)
+        name, c_key, converter, default = _typed(key, type)
         return _changes.Values(
             self, key, lambda: converter.read(Reader(self, name, c_key)), default
         )
@@ -765,8 +711,7 @@ class Store:
     @property
     def suspended(self) -> bool:
         """Whether the store is suspended. A closed store is not."""
-        suspended: bool = _raw.swiftmmkv_store_is_suspended(self._handle)
-        return suspended
+        return bool(_raw.swiftmmkv_store_is_suspended(self._handle))
 
     # MARK: - Maintenance
 
@@ -774,14 +719,12 @@ class Store:
     def byte_size(self) -> int:
         """The size of the store's file in bytes. The file grows as values are written, and
         removing a value does not shrink it: see `trim`."""
-        size: int = _raw.swiftmmkv_store_byte_size(self._handle)
-        return size
+        return int(_raw.swiftmmkv_store_byte_size(self._handle))
 
     @property
     def used_byte_size(self) -> int:
         """The number of bytes of the store's file that hold data."""
-        size: int = _raw.swiftmmkv_store_used_byte_size(self._handle)
-        return size
+        return int(_raw.swiftmmkv_store_used_byte_size(self._handle))
 
     def trim(self) -> None:
         """Rewrites the store's file without the space that removed and overwritten values
@@ -805,8 +748,7 @@ class Store:
         """Whether the store's file records when each key expires, which it does from the
         first write that expires until `disable_expiry`. A suspended store answers
         `False`."""
-        enabled: bool = _raw.swiftmmkv_store_is_expiry_enabled(self._handle)
-        return enabled
+        return bool(_raw.swiftmmkv_store_is_expiry_enabled(self._handle))
 
     def disable_expiry(self) -> None:
         """Rewrites the store's file in the format it had before its first expiring write,
@@ -859,21 +801,7 @@ class Store:
 @overload
 def open(configuration: Configuration, /) -> Store: ...
 @overload
-def open(
-    directory: StrPath,
-    /,
-    *,
-    mode: Mode,
-    id: StoreID | str = StoreID.DEFAULT,
-    read_only: bool = False,
-    encryption: Encryption | None = None,
-    expected_capacity: int = 0,
-    recovery: Recovery = Recovery.DISCARD,
-    compare_before_set: bool = False,
-    item_size_limit: int | None = None,
-    file_protection: FileProtection = FileProtection.COMPLETE_UNTIL_FIRST_USER_AUTHENTICATION,
-    default_expiry: ExpiryLike = Expiry.NEVER,
-) -> Store: ...
+def open(directory: StrPath, /, **options: Unpack[Options]) -> Store: ...
 def open(directory: Configuration | StrPath, /, **options: Any) -> Store:
     """Opens a store.
 

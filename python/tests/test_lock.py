@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 import swiftmmkv
-from swiftmmkv import ChangeBatch, Mode, Store
+from swiftmmkv import ChangeBatch, Mode, Store, _raw, _store
 
 TIMEOUT = 5.0
 
@@ -133,19 +133,6 @@ def test_listeners_hear_of_nested_blocks_after_the_outermost(store: Store) -> No
             store.set("c", 3)
         assert len(batches) == 1
         assert sorted(batches[0].keys) == ["a", "b", "c"]
-
-
-def test_one_locked_context_manager_can_be_entered_again_inside_itself(store: Store) -> None:
-    lock = store.locked()
-    with lock:
-        with lock:
-            store.set("a", 1)
-        store.set("b", 2)
-
-    assert (store.get("a", int), store.get("b", int)) == (1, 2)
-    # Given up both times, so closing is allowed.
-    store.close()
-    assert store.closed
 
 
 def test_an_exception_raised_in_a_locked_block_comes_out_of_the_with(store: Store) -> None:
@@ -347,14 +334,16 @@ def test_a_listener_told_of_a_locked_block_may_close_the_store(store: Store) -> 
     assert store.closed
 
 
-def test_leaving_a_locked_block_on_another_thread_raises(store: Store) -> None:
-    lock = store.locked()
-    lock.__enter__()
+def test_leaving_a_locked_block_on_another_thread_raises_and_leaves_it_held(
+    store: Store,
+) -> None:
+    block = store.locked()
+    block.__enter__()
     errors: list[BaseException] = []
 
     def leave() -> None:
         try:
-            lock.__exit__(None, None, None)
+            block.__exit__(None, None, None)
         except BaseException as error:
             errors.append(error)
 
@@ -362,37 +351,46 @@ def test_leaving_a_locked_block_on_another_thread_raises(store: Store) -> None:
         finish(start(leave))
         assert len(errors) == 1
         assert isinstance(errors[0], RuntimeError)
-    finally:
-        lock.__exit__(None, None, None)
-
-    # The thread that entered still held the lock, and gave it up above.
-    store.close()
-    assert store.closed
-
-
-def test_a_lock_left_on_the_wrong_thread_is_still_held(store: Store) -> None:
-    lock = store.locked()
-    lock.__enter__()
-    try:
-        failed = threading.Event()
-
-        def leave() -> None:
-            try:
-                lock.__exit__(None, None, None)
-            except RuntimeError:
-                failed.set()
-
-        finish(start(leave))
-        assert failed.is_set()
 
         written = threading.Event()
         thread = start(lambda: (store.set("a", 1), written.set()))
         assert not written.wait(0.2)
+        with pytest.raises(RuntimeError):
+            store.close()
     finally:
-        lock.__exit__(None, None, None)
+        # A block is left once, so the test gives up the lock the block still holds.
+        _store._held.change(store._files, -1)
+        assert _raw.swiftmmkv_store_unlock_exclusive(store._handle)
 
     finish(thread)
     assert written.is_set()
+
+
+def test_a_locked_block_says_that_it_took_the_lock(store: Store) -> None:
+    with store.locked() as is_locked:
+        assert is_locked is True
+
+
+def test_a_locked_block_on_a_closed_store_says_that_it_took_nothing(store: Store) -> None:
+    store.close()
+
+    with store.locked() as is_locked:
+        assert is_locked is False
+
+
+def test_a_locked_block_on_a_suspended_store_says_that_it_took_nothing(
+    multi_process: Store,
+) -> None:
+    multi_process.suspend()
+
+    with multi_process.locked() as is_locked:
+        assert is_locked is False
+        assert not multi_process.set("a", 1)
+
+    # Nothing was taken, so the store is not held, and can be suspended and closed.
+    multi_process.resume()
+    with multi_process.locked() as is_locked:
+        assert is_locked is True
 
 
 def test_a_locked_block_on_a_closed_store_takes_nothing(store: Store) -> None:

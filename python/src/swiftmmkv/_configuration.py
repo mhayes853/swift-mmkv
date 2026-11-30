@@ -8,7 +8,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import ClassVar, Self, final, overload
+from typing import ClassVar, Literal, Required, Self, TypedDict, final, overload
 
 from . import _raw
 
@@ -143,13 +143,8 @@ class StoreID(str):
 StoreID.DEFAULT = StoreID("mmkv.default")
 
 
-class _ExpiryKind(enum.Enum):
-    NEVER = "never"
-    AFTER = "after"
-    AT = "at"
-
-
 @final
+@dataclass(frozen=True, slots=True, init=False, repr=False)
 class Expiry:
     """How long a store keeps a value.
 
@@ -176,26 +171,22 @@ class Expiry:
     An expiry is immutable and hashable, and two are equal when they say the same thing.
     """
 
-    __slots__ = ("_bits", "_kind", "_seconds")
-
     #: The value is kept until it is removed.
     NEVER: ClassVar[Expiry]
 
-    _kind: _ExpiryKind
+    _kind: Literal["never", "after", "at"]
     _seconds: float
-    _bits: int | None
 
     def __init__(self) -> None:
         raise TypeError("Make an Expiry with Expiry.after, Expiry.at, or Expiry.NEVER.")
 
     @classmethod
-    def _make(cls, kind: _ExpiryKind, seconds: float) -> Expiry:
+    def _make(cls, kind: Literal["never", "after", "at"], seconds: float) -> Expiry:
         if math.isnan(seconds):
             raise ValueError("An expiry's seconds must be a number.")
         self = object.__new__(cls)
-        self._kind = kind
-        self._seconds = seconds
-        self._bits = None
+        object.__setattr__(self, "_kind", kind)
+        object.__setattr__(self, "_seconds", seconds)
         return self
 
     @staticmethod
@@ -203,7 +194,7 @@ class Expiry:
         """The value is kept for `duration` from the moment it is written."""
         if not isinstance(duration, timedelta):
             raise TypeError(f"A timedelta was expected, and not {type(duration).__name__!r}.")
-        return Expiry._make(_ExpiryKind.AFTER, duration.total_seconds())
+        return Expiry._make("after", duration.total_seconds())
 
     @overload
     @staticmethod
@@ -227,7 +218,7 @@ class Expiry:
                 seconds_since_1970, int | float
             ):
                 raise TypeError("seconds_since_1970 must be a number.")
-            return Expiry._make(_ExpiryKind.AT, float(seconds_since_1970))
+            return Expiry._make("at", float(seconds_since_1970))
         if not isinstance(moment, datetime):
             raise TypeError(f"A datetime was expected, and not {type(moment).__name__!r}.")
         if moment.tzinfo is None or moment.utcoffset() is None:
@@ -235,73 +226,44 @@ class Expiry:
                 "An expiry needs an aware datetime, such as datetime.now(timezone.utc). "
                 "A naive one does not say which moment it means."
             )
-        return Expiry._make(_ExpiryKind.AT, moment.timestamp())
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, Expiry):
-            return NotImplemented
-        return self._kind is other._kind and self._seconds == other._seconds
-
-    def __hash__(self) -> int:
-        return hash((self._kind, self._seconds))
+        return Expiry._make("at", moment.timestamp())
 
     def __repr__(self) -> str:
-        if self._kind is _ExpiryKind.NEVER:
+        if self._kind == "never":
             return "Expiry.NEVER"
-        if self._kind is _ExpiryKind.AFTER:
+        if self._kind == "after":
             return f"Expiry.after({timedelta(seconds=self._seconds)!r})"
         return f"Expiry.at(seconds_since_1970={self._seconds!r})"
 
-    def __reduce__(self) -> tuple[object, tuple[str, float]]:
-        # The bits are private to the library and must not leave the process.
-        return (_restore_expiry, (self._kind.value, self._seconds))
 
-
-def _restore_expiry(kind: str, seconds: float) -> Expiry:
-    kind_ = _ExpiryKind(kind)
-    return Expiry.NEVER if kind_ is _ExpiryKind.NEVER else Expiry._make(kind_, seconds)
-
-
-Expiry.NEVER = Expiry._make(_ExpiryKind.NEVER, 0.0)
+Expiry.NEVER = Expiry._make("never", 0.0)
 
 #: What says how long a value is kept: an `Expiry`, a `timedelta` for `Expiry.after`, or an
 #: aware `datetime` for `Expiry.at`.
 type ExpiryLike = Expiry | timedelta | datetime
 
 
-def expiry_of(expiry: ExpiryLike) -> Expiry:
-    """The `Expiry` that `expiry` stands for."""
-    if isinstance(expiry, Expiry):
-        return expiry
-    if isinstance(expiry, timedelta):
-        return Expiry.after(expiry)
-    if isinstance(expiry, datetime):
-        return Expiry.at(expiry)
-    raise TypeError(
-        f"An expiry is an Expiry, a timedelta or a datetime, and not {type(expiry).__name__!r}."
-    )
-
-
 def expiry_bits(expiry: ExpiryLike | None) -> int:
     """The `swiftmmkv_expiry` of a write's `expiry`, where `None` is the store's default.
 
     The bits are private to the library and only good inside this process, so they are made
-    when they are first needed and are not part of what an `Expiry` is.
+    for each write and are not part of what an `Expiry` is.
     """
     if expiry is None:
         return _raw.SWIFTMMKV_EXPIRY_DEFAULT
-    expiry = expiry_of(expiry)
-    bits = expiry._bits
-    if bits is None:
-        if expiry._kind is _ExpiryKind.NEVER:
-            bits = _raw.swiftmmkv_expiry_never()
-        elif expiry._kind is _ExpiryKind.AFTER:
-            bits = _raw.swiftmmkv_expiry_after(expiry._seconds)
-        else:
-            bits = _raw.swiftmmkv_expiry_at(expiry._seconds)
-        expiry._bits = bits
-    assert bits is not None
-    return bits
+    if isinstance(expiry, timedelta):
+        expiry = Expiry.after(expiry)
+    elif isinstance(expiry, datetime):
+        expiry = Expiry.at(expiry)
+    elif not isinstance(expiry, Expiry):
+        raise TypeError(
+            f"An expiry is an Expiry, a timedelta or a datetime, and not {type(expiry).__name__!r}."
+        )
+    if expiry._kind == "never":
+        return int(_raw.swiftmmkv_expiry_never())
+    if expiry._kind == "after":
+        return int(_raw.swiftmmkv_expiry_after(expiry._seconds))
+    return int(_raw.swiftmmkv_expiry_at(expiry._seconds))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -364,16 +326,28 @@ class Configuration:
         handle = _raw.swiftmmkv_configuration_create_temporary()
         try:
             directory = _raw.read_sized(
-                lambda buffer, capacity, length: (
-                    _raw.swiftmmkv_configuration_directory(handle, buffer, capacity, length),
-                    True,
-                )[1],
-                terminated=True,
+                _raw.swiftmmkv_configuration_directory, handle, terminated=True
             )
         finally:
             _raw.swiftmmkv_configuration_destroy(handle)
         assert directory is not None
         return cls(directory=os.fsdecode(directory), mode=Mode.SINGLE_PROCESS, id=id)
+
+
+class Options(TypedDict, total=False):
+    """The keyword arguments that open a store, which are the fields of `Configuration`
+    other than its directory."""
+
+    mode: Required[Mode]
+    id: StoreID | str
+    read_only: bool
+    encryption: Encryption | None
+    expected_capacity: int
+    recovery: Recovery
+    compare_before_set: bool
+    item_size_limit: int | None
+    file_protection: FileProtection
+    default_expiry: ExpiryLike
 
 
 def make_configuration_handle(configuration: Configuration) -> int:

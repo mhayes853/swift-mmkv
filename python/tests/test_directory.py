@@ -84,7 +84,7 @@ def test_equal_directories_hash_alike(tmp_path: Path) -> None:
 
 
 def test_a_directory_repr_is_its_path() -> None:
-    assert repr(Directory("/var/lib/mmkv")) == "Directory('/var/lib/mmkv')"
+    assert repr(Directory("/var/lib/mmkv")) == "Directory(path='/var/lib/mmkv')"
 
 
 def test_a_directory_pickles(tmp_path: Path) -> None:

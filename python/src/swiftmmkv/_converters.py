@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import operator
@@ -83,75 +84,49 @@ class Reader:
         """The key that is read."""
         return self._key
 
+    def _fixed[V](self, function: Any, out: ctypes._SimpleCData[V]) -> V | None:
+        """Reads a value of a fixed size into `out`."""
+        return out.value if function(self._store._handle, self._c_key, byref(out)) else None
+
     def size(self) -> int | None:
         """The length in bytes of the string or bytes under the key, without reading them."""
-        out = c_size_t()
-        found = _raw.swiftmmkv_store_value_size(self._store._handle, self._c_key, byref(out))
-        return out.value if found else None
+        return self._fixed(_raw.swiftmmkv_store_value_size, c_size_t())
 
     def read_bool(self) -> bool | None:
-        out = c_bool()
-        found = _raw.swiftmmkv_store_get_bool(self._store._handle, self._c_key, byref(out))
-        return out.value if found else None
+        return self._fixed(_raw.swiftmmkv_store_get_bool, c_bool())
 
     def read_int32(self) -> int | None:
-        out = c_int32()
-        found = _raw.swiftmmkv_store_get_int32(self._store._handle, self._c_key, byref(out))
-        return out.value if found else None
+        return self._fixed(_raw.swiftmmkv_store_get_int32, c_int32())
 
     def read_uint32(self) -> int | None:
-        out = c_uint32()
-        found = _raw.swiftmmkv_store_get_uint32(self._store._handle, self._c_key, byref(out))
-        return out.value if found else None
+        return self._fixed(_raw.swiftmmkv_store_get_uint32, c_uint32())
 
     def read_int64(self) -> int | None:
-        out = c_int64()
-        found = _raw.swiftmmkv_store_get_int64(self._store._handle, self._c_key, byref(out))
-        return out.value if found else None
+        return self._fixed(_raw.swiftmmkv_store_get_int64, c_int64())
 
     def read_uint64(self) -> int | None:
-        out = c_uint64()
-        found = _raw.swiftmmkv_store_get_uint64(self._store._handle, self._c_key, byref(out))
-        return out.value if found else None
+        return self._fixed(_raw.swiftmmkv_store_get_uint64, c_uint64())
 
     def read_float32(self) -> float | None:
-        out = c_float()
-        found = _raw.swiftmmkv_store_get_float(self._store._handle, self._c_key, byref(out))
-        return out.value if found else None
+        return self._fixed(_raw.swiftmmkv_store_get_float, c_float())
 
     def read_float64(self) -> float | None:
-        out = c_double()
-        found = _raw.swiftmmkv_store_get_double(self._store._handle, self._c_key, byref(out))
-        return out.value if found else None
+        return self._fixed(_raw.swiftmmkv_store_get_double, c_double())
 
     def read_str(self) -> str | None:
         """The string under the key. Bytes that are not UTF-8 are read as U+FFFD."""
-        handle, c_key = self._store._handle, self._c_key
         value = _raw.read_sized(
-            lambda buffer, capacity, length: _raw.swiftmmkv_store_get_string(
-                handle, c_key, buffer, capacity, length
-            ),
-            terminated=True,
+            _raw.swiftmmkv_store_get_string, self._store._handle, self._c_key, terminated=True
         )
         return None if value is None else value.decode("utf-8", "replace")
 
     def read_bytes(self) -> bytes | None:
         """The bytes under the key. A string is read as its UTF-8."""
-        handle, c_key = self._store._handle, self._c_key
-        return _raw.read_sized(
-            lambda buffer, capacity, count: _raw.swiftmmkv_store_get_bytes(
-                handle, c_key, buffer, capacity, count
-            )
-        )
+        return _raw.read_sized(_raw.swiftmmkv_store_get_bytes, self._store._handle, self._c_key)
 
     def read_strings(self) -> list[str] | None:
         """The list of strings under the key."""
-        handle, c_key = self._store._handle, self._c_key
-        return _raw.read_packed(
-            lambda buffer, capacity, size, count: _raw.swiftmmkv_store_get_strings(
-                handle, c_key, buffer, capacity, size, count
-            )
-        )
+        return _raw.read_packed(_raw.swiftmmkv_store_get_strings, self._store._handle, self._c_key)
 
     def read[T](self, type: TypeSpec[T], /) -> T | None:
         """The value under the key as `type`, which is a type or a converter."""
@@ -161,18 +136,19 @@ class Reader:
         return f"<swiftmmkv.Reader of {self._key!r}>"
 
 
+def _index(value: object) -> int:
+    try:
+        return operator.index(value)  # type: ignore[arg-type]
+    except TypeError:
+        raise TypeError(f"An integer was expected, and not {type(value).__name__!r}.") from None
+
+
 def _integer(value: object, bits: int, signed: bool) -> int:
     """`value` as an integer of `bits` bits, which `ctypes` would otherwise wrap around."""
-    if type(value) is not int:
-        try:
-            value = operator.index(value)  # type: ignore[arg-type]
-        except TypeError:
-            raise TypeError(f"An integer was expected, and not {type(value).__name__!r}.") from None
-    assert isinstance(value, int)
-    low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
-    if not low <= value <= high:
-        name = f"{'' if signed else 'u'}int{bits}"
-        raise OverflowError(f"{value} does not fit in {name}.")
+    value = _index(value)
+    low = -(1 << (bits - 1)) if signed else 0
+    if not low <= value < low + (1 << bits):
+        raise OverflowError(f"{value} does not fit in {'' if signed else 'u'}int{bits}.")
     return value
 
 
@@ -213,85 +189,54 @@ class Writer:
         """The key that is written."""
         return self._key
 
+    def _set(self, function: Any, *value: Any) -> bool:
+        return bool(function(self._store._handle, self._c_key, *value, self._expiry))
+
     def write_bool(self, value: bool, /) -> bool:
         if value is not True and value is not False:
             raise TypeError(f"A bool was expected, and not {type(value).__name__!r}.")
-        stored: bool = _raw.swiftmmkv_store_set_bool(
-            self._store._handle, self._c_key, value, self._expiry
-        )
-        return stored
+        return self._set(_raw.swiftmmkv_store_set_bool, value)
 
     def write_int32(self, value: int, /) -> bool:
-        stored: bool = _raw.swiftmmkv_store_set_int32(
-            self._store._handle, self._c_key, _integer(value, 32, True), self._expiry
-        )
-        return stored
+        return self._set(_raw.swiftmmkv_store_set_int32, _integer(value, 32, True))
 
     def write_uint32(self, value: int, /) -> bool:
-        stored: bool = _raw.swiftmmkv_store_set_uint32(
-            self._store._handle, self._c_key, _integer(value, 32, False), self._expiry
-        )
-        return stored
+        return self._set(_raw.swiftmmkv_store_set_uint32, _integer(value, 32, False))
 
     def write_int64(self, value: int, /) -> bool:
-        stored: bool = _raw.swiftmmkv_store_set_int64(
-            self._store._handle, self._c_key, _integer(value, 64, True), self._expiry
-        )
-        return stored
+        return self._set(_raw.swiftmmkv_store_set_int64, _integer(value, 64, True))
 
     def write_uint64(self, value: int, /) -> bool:
-        stored: bool = _raw.swiftmmkv_store_set_uint64(
-            self._store._handle, self._c_key, _integer(value, 64, False), self._expiry
-        )
-        return stored
+        return self._set(_raw.swiftmmkv_store_set_uint64, _integer(value, 64, False))
 
     def write_float32(self, value: float, /) -> bool:
         value = _real(value)
         if math.isfinite(value) and abs(value) > _FLOAT32_MAX:
             raise OverflowError(f"{value} does not fit in float32.")
-        stored: bool = _raw.swiftmmkv_store_set_float(
-            self._store._handle, self._c_key, value, self._expiry
-        )
-        return stored
+        return self._set(_raw.swiftmmkv_store_set_float, value)
 
     def write_float64(self, value: float, /) -> bool:
-        stored: bool = _raw.swiftmmkv_store_set_double(
-            self._store._handle, self._c_key, _real(value), self._expiry
-        )
-        return stored
+        return self._set(_raw.swiftmmkv_store_set_double, _real(value))
 
     def write_str(self, value: str, /) -> bool:
         if not isinstance(value, str):
             raise TypeError(f"A str was expected, and not {type(value).__name__!r}.")
         encoded = value.encode("utf-8")
-        stored: bool
         if b"\0" in encoded:
             # A C string ends at its first NUL. The store keeps a string as its UTF-8 and a
             # length, which is what writing the bytes stores.
-            stored = _raw.swiftmmkv_store_set_bytes(
-                self._store._handle, self._c_key, encoded, len(encoded), self._expiry
-            )
-        else:
-            stored = _raw.swiftmmkv_store_set_string(
-                self._store._handle, self._c_key, encoded, self._expiry
-            )
-        return stored
+            return self._set(_raw.swiftmmkv_store_set_bytes, encoded, len(encoded))
+        return self._set(_raw.swiftmmkv_store_set_string, encoded)
 
     def write_bytes(self, value: Buffer, /) -> bool:
         """Stores the bytes of anything that has a buffer, such as a `bytearray`."""
         data = value if type(value) is bytes else memoryview(value).tobytes()
-        stored: bool = _raw.swiftmmkv_store_set_bytes(
-            self._store._handle, self._c_key, data, len(data), self._expiry
-        )
-        return stored
+        return self._set(_raw.swiftmmkv_store_set_bytes, data, len(data))
 
     def write_strings(self, value: Iterable[str], /) -> bool:
         """Stores a list of strings, none of which can contain U+0000."""
         packed = _raw.pack_strings(value)
-        stored: bool = _raw.swiftmmkv_store_set_strings(
-            self._store._handle, self._c_key, packed, len(packed), self._expiry
-        )
-        return stored
+        return self._set(_raw.swiftmmkv_store_set_strings, packed, len(packed))
 
     def write[T](self, value: T, type: TypeSpec[T], /) -> bool:
         """Stores `value` as `type`, which is a type or a converter."""
@@ -301,14 +246,14 @@ class Writer:
         return f"<swiftmmkv.Writer of {self._key!r}>"
 
 
-# MARK: - The forms the store has
+# MARK: - The converters the package has
 
 
 @final
-class _Form[T]:
-    """One of the forms the store has, as a converter."""
+class _Named[T]:
+    """A converter that is a value of this module, of which there is one."""
 
-    __slots__ = ("_name", "_read", "_write")
+    __slots__ = ("_name", "read", "write")
 
     def __init__(
         self,
@@ -317,14 +262,8 @@ class _Form[T]:
         write: Callable[[Writer, T], bool],
     ) -> None:
         self._name = name
-        self._read = read
-        self._write = write
-
-    def read(self, reader: Reader, /) -> T | None:
-        return self._read(reader)
-
-    def write(self, writer: Writer, value: T, /) -> bool:
-        return self._write(writer, value)
+        self.read = read
+        self.write = write
 
     def __repr__(self) -> str:
         if self._name.startswith("_"):
@@ -332,63 +271,40 @@ class _Form[T]:
         return f"swiftmmkv.{self._name}"
 
     def __reduce__(self) -> str:
-        # Pickled by name, as a function is: there is one of each.
+        # Pickled by name, as a function is.
         return self._name
 
 
 #: A 32-bit signed integer.
-int32: Final[Converter[int]] = _Form("int32", Reader.read_int32, Writer.write_int32)
+int32: Final[Converter[int]] = _Named("int32", Reader.read_int32, Writer.write_int32)
 #: A 32-bit unsigned integer.
-uint32: Final[Converter[int]] = _Form("uint32", Reader.read_uint32, Writer.write_uint32)
+uint32: Final[Converter[int]] = _Named("uint32", Reader.read_uint32, Writer.write_uint32)
 #: A 64-bit signed integer, which is how an `int` is stored when nothing says otherwise.
-int64: Final[Converter[int]] = _Form("int64", Reader.read_int64, Writer.write_int64)
+int64: Final[Converter[int]] = _Named("int64", Reader.read_int64, Writer.write_int64)
 #: A 64-bit unsigned integer.
-uint64: Final[Converter[int]] = _Form("uint64", Reader.read_uint64, Writer.write_uint64)
+uint64: Final[Converter[int]] = _Named("uint64", Reader.read_uint64, Writer.write_uint64)
 #: A 32-bit float. A `float` that 32 bits cannot hold exactly is rounded to the nearest.
-float32: Final[Converter[float]] = _Form("float32", Reader.read_float32, Writer.write_float32)
+float32: Final[Converter[float]] = _Named("float32", Reader.read_float32, Writer.write_float32)
 #: A 64-bit float, which is how a `float` is stored when nothing says otherwise.
-float64: Final[Converter[float]] = _Form("float64", Reader.read_float64, Writer.write_float64)
+float64: Final[Converter[float]] = _Named("float64", Reader.read_float64, Writer.write_float64)
 
-_bool: Final[Converter[bool]] = _Form("_bool", Reader.read_bool, Writer.write_bool)
-_str: Final[Converter[str]] = _Form("_str", Reader.read_str, Writer.write_str)
-_bytes: Final[Converter[bytes]] = _Form("_bytes", Reader.read_bytes, Writer.write_bytes)
-_strings: Final[Converter[list[str]]] = _Form("_strings", Reader.read_strings, Writer.write_strings)
-
-# MARK: - Converters built on the forms
-
-#: The largest integer below which a 64-bit float holds every integer exactly.
-_EXACT_IN_FLOAT64: Final = 1 << 53
+_bool: Final[Converter[bool]] = _Named("_bool", Reader.read_bool, Writer.write_bool)
+_str: Final[Converter[str]] = _Named("_str", Reader.read_str, Writer.write_str)
+_bytes: Final[Converter[bytes]] = _Named("_bytes", Reader.read_bytes, Writer.write_bytes)
+_strings: Final[Converter[list[str]]] = _Named(
+    "_strings", Reader.read_strings, Writer.write_strings
+)
 
 
-@final
-class _Number:
-    """An `int` stored as a 64-bit float."""
+def _read_number(reader: Reader) -> int | None:
+    value = reader.read_float64()
+    return int(value) if value is not None and value.is_integer() else None
 
-    __slots__ = ()
 
-    def read(self, reader: Reader, /) -> int | None:
-        value = reader.read_float64()
-        if value is None or not value.is_integer():
-            return None
-        return int(value)
-
-    def write(self, writer: Writer, value: int, /) -> bool:
-        if type(value) is not int:
-            try:
-                value = operator.index(value)
-            except TypeError:
-                raise TypeError(
-                    f"An integer was expected, and not {type(value).__name__!r}."
-                ) from None
-        if abs(value) > _EXACT_IN_FLOAT64:
-            return False
-        return writer.write_float64(float(value))
-
-    def __repr__(self) -> str:
-        return "swiftmmkv.number"
-
-    def __reduce__(self) -> str:
-        return "number"
+def _write_number(writer: Writer, value: int) -> bool:
+    value = _index(value)
+    # A 64-bit float holds every integer exactly up to 2 to the power of 53.
+    return abs(value) <= 1 << 53 and writer.write_float64(float(value))
 
 
 #: An `int` stored as a 64-bit float, which is the only number JavaScript reads. Use it for
@@ -397,7 +313,25 @@ class _Number:
 #: An integer that a 64-bit float cannot hold exactly, which starts beyond 2 to the power
 #: of 53, is not stored: the write returns `False`. A stored number that is not a whole
 #: number reads as `None`.
-number: Final[Converter[int]] = _Number()
+number: Final[Converter[int]] = _Named("number", _read_number, _write_number)
+
+
+def _read_json(reader: Reader) -> Any:
+    text = reader.read_str()
+    return None if text is None else json.loads(text)
+
+
+def _write_json(writer: Writer, value: Any) -> bool:
+    return writer.write_str(json.dumps(value, separators=(",", ":")))
+
+
+#: Anything the `json` module can write, stored as a JSON string, which is how React Native
+#: apps store objects.
+#:
+#: A value `json` cannot write raises its `TypeError` and stores nothing, and a stored string
+#: that is not JSON raises `json.JSONDecodeError` when it is read. A stored `null` reads as
+#: `None`, which is also what a missing key reads as.
+JSON: Final[Converter[Any]] = _Named("JSON", _read_json, _write_json)
 
 
 @final
@@ -455,33 +389,6 @@ def bytes_converter[T](
         packed = bytes_converter(msgpack.packb, msgpack.unpackb)
     """
     return _Coded(_bytes, encode, decode)
-
-
-@final
-class _JSON:
-    __slots__ = ()
-
-    def read(self, reader: Reader, /) -> Any:
-        text = reader.read_str()
-        return None if text is None else json.loads(text)
-
-    def write(self, writer: Writer, value: Any, /) -> bool:
-        return writer.write_str(json.dumps(value, separators=(",", ":")))
-
-    def __repr__(self) -> str:
-        return "swiftmmkv.JSON"
-
-    def __reduce__(self) -> str:
-        return "JSON"
-
-
-#: Anything the `json` module can write, stored as a JSON string, which is how React Native
-#: apps store objects.
-#:
-#: A value `json` cannot write raises its `TypeError` and stores nothing, and a stored string
-#: that is not JSON raises `json.JSONDecodeError` when it is read. A stored `null` reads as
-#: `None`, which is also what a missing key reads as.
-JSON: Final[Converter[Any]] = _JSON()
 
 
 @final
@@ -577,36 +484,23 @@ def _converter_of_class(cls: type) -> Converter[Any]:
     )
 
 
-_CONVERTERS_OF_VALUES: dict[type, Converter[Any]] = {
-    bool: _bool,
-    int: int64,
-    float: float64,
-    str: _str,
-    bytes: _bytes,
-    bytearray: _bytes,
-    memoryview: _bytes,
-    list: _strings,
-    tuple: _strings,
-}
+_CONVERTERS_OF_VALUES: dict[type, Converter[Any]] = {}
 
 
 def converter_for_value(value: object) -> Converter[Any]:
-    """The converter of a value that is written without naming its type."""
+    """The converter of a value that is written without naming its type: that of its class,
+    or failing that bytes for anything with a buffer, and strings for a sequence."""
     cls = type(value)
     found = _CONVERTERS_OF_VALUES.get(cls)
-    if found is not None:
-        return found
-    own = getattr(cls, "__mmkv_converter__", None)
-    if own is not None:
-        return own  # type: ignore[no-any-return]
-    for base, form in _BASES:
-        if isinstance(value, base):
-            return form
-    if isinstance(value, Buffer):
-        return _bytes
-    if isinstance(value, Sequence):
-        return _strings
-    raise TypeError(
-        f"swiftmmkv cannot tell how to store {cls.__name__!r}. Name its type or a "
-        "converter, as in store.set(key, value, type)."
-    )
+    if found is None:
+        try:
+            found = converter_of(cls)
+        except TypeError:
+            if isinstance(value, Buffer):
+                found = _bytes
+            elif isinstance(value, Sequence):
+                found = _strings
+            else:
+                raise
+        _CONVERTERS_OF_VALUES[cls] = found
+    return found

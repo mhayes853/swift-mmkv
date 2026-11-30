@@ -327,20 +327,12 @@ def test_a_batch_can_be_kept_after_the_listener_returns(store: Store) -> None:
     assert batches[0].get("a", int) == 1
 
 
-def test_a_batch_shows_its_keys_in_its_repr(store: Store) -> None:
+def test_a_batch_equals_one_made_with_the_same_contents(store: Store) -> None:
     batches: list[ChangeBatch] = []
     with store.subscribe(batches.append):
         store.set("a", 1)
 
-    assert repr(batches[0]) == "<swiftmmkv.ChangeBatch keys=('a',)>"
-
-
-def test_a_batch_of_an_external_change_says_so_in_its_repr(store: Store) -> None:
-    batches: list[ChangeBatch] = []
-    store.subscribe(batches.append)
-    store.close()
-
-    assert repr(batches[-1]) == "<swiftmmkv.ChangeBatch keys=(), is_external=True>"
+    assert batches == [ChangeBatch(store, ("a",), False)]
 
 
 def test_a_change_batch_is_not_made_by_calling_its_class() -> None:

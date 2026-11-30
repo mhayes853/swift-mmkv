@@ -59,9 +59,6 @@ from ._logging import (
     set_log_handler,
     set_log_level,
 )
-from ._logging import (
-    install as _install_logging,
-)
 from ._store import Plain, Store, open, open_temporary
 
 __all__ = [
@@ -111,7 +108,3 @@ __all__ = [
     "uint32",
     "uint64",
 ]
-
-# MMKV's messages go to the `logging` module from the moment the package is imported.
-_install_logging()
-del _install_logging

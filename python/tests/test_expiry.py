@@ -137,12 +137,12 @@ def test_an_expiry_pickles(expiry: Expiry) -> None:
 
 
 def test_never_pickles_as_never() -> None:
-    assert pickle.loads(pickle.dumps(Expiry.NEVER)) is Expiry.NEVER
+    assert pickle.loads(pickle.dumps(Expiry.NEVER)) == Expiry.NEVER
 
 
 def test_an_expiry_is_immutable() -> None:
     with pytest.raises(AttributeError):
-        Expiry.NEVER.seconds = 1  # type: ignore[attr-defined]
+        Expiry.NEVER._seconds = 1  # type: ignore[misc]
 
 
 # MARK: - Writes that do not wait

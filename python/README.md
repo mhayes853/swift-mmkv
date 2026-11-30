@@ -573,9 +573,18 @@ once it is left, as one batch.
   left. What the block raises is raised from the `with`, and the keys written by then stay
   written.
 - The lock is recursive, so blocks can nest.
-- A block must be left on the thread that entered it, so do not hold one across an `await` or a
-  `yield`.
+- The lock belongs to the thread that took it, so do not hold a block across an `await` or a
+  `yield`. A block that is left on another thread raises `RuntimeError`, and the thread that
+  entered it goes on holding the lock.
 - Closing or suspending the store inside a block raises `RuntimeError`, and does neither.
+- While the store is suspended, and once it is closed, a block takes nothing, and every operation
+  in it is turned away. The `with` gives whether the lock was taken, to tell the two apart:
+
+```python
+with store.locked() as is_locked:
+    if is_locked:
+        store.set("launches", store.get("launches", int, default=0) + 1)
+```
 
 ## Change listeners
 
