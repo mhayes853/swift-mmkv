@@ -56,8 +56,8 @@ struct MMKVCore: Sendable {
   private func performScope<R, E: Error>(
     _ body: (OpaquePointer) throws(E) -> R
   ) throws(E) -> R? {
-    guard let pass = self.state.gate.enterScope() else { return nil }
-    defer { self.state.gate.leaveScope(pass) }
+    guard self.state.gate.enterScope() else { return nil }
+    defer { self.state.gate.leaveScope() }
     return try body(self.handle)
   }
 
@@ -356,29 +356,38 @@ extension MMKVCore {
   /// While the store is suspended, and once it is closed, `body` runs without the lock, and
   /// every operation in it is turned away.
   func withLock<R, E: Error>(_ body: () throws(E) -> R) throws(E) -> R {
-    self.lockExclusive()
-    defer { self.unlockExclusive() }
+    guard self.lockExclusive(isHeldAcrossCalls: false) else { return try body() }
+    defer { self.unlockExclusive(isHeldAcrossCalls: false) }
     return try body()
   }
 
-  /// Takes the lock as ``withLock(_:)`` does, until a matching ``unlockExclusive()`` on the same
-  /// thread. While the store is suspended, and once it is closed, this takes nothing.
-  func lockExclusive() {
-    guard self.state.gate.enterScope() != nil else { return }
+  /// Takes the lock as ``withLock(_:)`` does, until a matching
+  /// ``unlockExclusive(isHeldAcrossCalls:)`` on the same thread.
+  ///
+  /// - Parameter isHeldAcrossCalls: Whether the unlock is a later call of the caller's, and not
+  ///   the end of a body. Only such a lock can be given up by an unlock that is one too.
+  /// - Returns: Whether the lock was taken. It is not while the store is suspended, and once it
+  ///   is closed.
+  func lockExclusive(isHeldAcrossCalls: Bool = true) -> Bool {
+    guard self.state.gate.enterScope(isHeldAcrossCalls: isHeldAcrossCalls) else { return false }
     mmkv_lock(self.handle)
     self.state.beginDeferringChanges()
+    return true
   }
 
-  /// Gives up what the calling thread's last unmatched ``lockExclusive()`` took.
+  /// Gives up what a ``lockExclusive(isHeldAcrossCalls:)`` with the same argument took on the
+  /// calling thread.
   ///
-  /// A thread that is in no scope has nothing to give up: either its ``lockExclusive()`` took
-  /// nothing, or there was none.
-  func unlockExclusive() {
-    guard let pass = self.state.gate.passOfInnermostScope else { return }
+  /// - Returns: Whether there was anything to give up. A thread that holds no lock across calls
+  ///   has none: it took nothing, or took it on another thread.
+  @discardableResult
+  func unlockExclusive(isHeldAcrossCalls: Bool = true) -> Bool {
+    guard !isHeldAcrossCalls || self.state.gate.isInScopeHeldAcrossCalls else { return false }
     self.state.endDeferringChanges()
     mmkv_unlock(self.handle)
-    self.state.gate.leaveScope(pass)
+    self.state.gate.leaveScope(isHeldAcrossCalls: isHeldAcrossCalls)
     self.state.deliverPendingChanges()
+    return true
   }
 
   var totalSize: Int {

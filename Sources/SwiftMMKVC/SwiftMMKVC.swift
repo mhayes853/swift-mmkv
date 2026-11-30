@@ -785,12 +785,12 @@ public func swiftmmkv_store_with_exclusive_lock(
 }
 
 @c @implementation
-public func swiftmmkv_store_lock_exclusive(_ store: OpaquePointer) {
+public func swiftmmkv_store_lock_exclusive(_ store: OpaquePointer) -> Bool {
   store.store.lockExclusive()
 }
 
 @c @implementation
-public func swiftmmkv_store_unlock_exclusive(_ store: OpaquePointer) {
+public func swiftmmkv_store_unlock_exclusive(_ store: OpaquePointer) -> Bool {
   store.store.unlockExclusive()
 }
 

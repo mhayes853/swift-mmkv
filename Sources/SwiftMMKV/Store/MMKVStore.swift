@@ -480,13 +480,19 @@ extension MMKVStore {
   ///
   /// This is for the package's C interface, which serves languages whose scopes are not
   /// closures. It is not public because nothing stops a caller from leaving it unbalanced.
-  package func lockExclusive() {
+  ///
+  /// - Returns: Whether the lock was taken. It is not while the store is suspended, and once it
+  ///   is closed.
+  package func lockExclusive() -> Bool {
     self.core.lockExclusive()
   }
 
   /// Gives up what the calling thread's last unmatched ``lockExclusive()`` took, and tells
   /// listeners about the keys that were changed once the thread has given up all it took.
-  package func unlockExclusive() {
+  ///
+  /// - Returns: Whether there was anything to give up. There is not on a thread that took
+  ///   nothing with ``lockExclusive()``, whatever other threads hold.
+  package func unlockExclusive() -> Bool {
     self.core.unlockExclusive()
   }
 }

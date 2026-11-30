@@ -995,17 +995,17 @@ import Testing
     defer { store.destroy() }
 
     for _ in 0..<3 {
-      swiftmmkv_store_lock_exclusive(store.handle)
+      #expect(swiftmmkv_store_lock_exclusive(store.handle) == true)
       var count: Int32 = 0
       _ = swiftmmkv_store_get_int32(store.handle, "count", &count)
       _ = swiftmmkv_store_set_int32(store.handle, "count", count + 1, 0)
       // The lock is recursive, and can be taken inside the callback form and around it.
-      swiftmmkv_store_lock_exclusive(store.handle)
+      #expect(swiftmmkv_store_lock_exclusive(store.handle) == true)
       swiftmmkv_store_with_exclusive_lock(store.handle, nil) { _, nested in
         _ = swiftmmkv_store_set_bool(nested, "nested", true, 0)
       }
-      swiftmmkv_store_unlock_exclusive(store.handle)
-      swiftmmkv_store_unlock_exclusive(store.handle)
+      #expect(swiftmmkv_store_unlock_exclusive(store.handle) == true)
+      #expect(swiftmmkv_store_unlock_exclusive(store.handle) == true)
     }
 
     var count: Int32 = 0
@@ -1026,15 +1026,15 @@ import Testing
     )
     defer { swiftmmkv_subscription_cancel(subscription) }
 
-    swiftmmkv_store_lock_exclusive(store.handle)
+    #expect(swiftmmkv_store_lock_exclusive(store.handle) == true)
     _ = swiftmmkv_store_set_int32(store.handle, "a", 1, 0)
-    swiftmmkv_store_lock_exclusive(store.handle)
+    #expect(swiftmmkv_store_lock_exclusive(store.handle) == true)
     _ = swiftmmkv_store_set_int32(store.handle, "a", 2, 0)
     _ = swiftmmkv_store_set_int32(store.handle, "b", 1, 0)
-    swiftmmkv_store_unlock_exclusive(store.handle)
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == true)
     recorder.record("inner unlocked")
     _ = swiftmmkv_store_set_int32(store.handle, "c", 1, 0)
-    swiftmmkv_store_unlock_exclusive(store.handle)
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == true)
 
     #expect(recorder.events == ["inner unlocked", "key:a,key:b,key:c"])
   }
@@ -1045,7 +1045,7 @@ import Testing
     let recorder = CCallbackRecorder()
     let context = CReadingContext(store: store.handle, recorder: recorder)
 
-    swiftmmkv_store_lock_exclusive(store.handle)
+    #expect(swiftmmkv_store_lock_exclusive(store.handle) == true)
     let writer = Thread {
       _ = swiftmmkv_store_set_bool(context.store, "flag", true, 0)
       context.recorder.record("wrote")
@@ -1053,7 +1053,7 @@ import Testing
     writer.start()
     usleep(100_000)
     recorder.record("unlocking")
-    swiftmmkv_store_unlock_exclusive(store.handle)
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == true)
     for _ in 0..<5000 where recorder.events.count < 2 {
       usleep(1000)
     }
@@ -1065,13 +1065,60 @@ import Testing
     let store = try CStore()
     defer { store.destroy() }
 
-    swiftmmkv_store_unlock_exclusive(store.handle)
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == false)
 
     #expect(swiftmmkv_store_set_bool(store.handle, "flag", true, 0) == true)
-    swiftmmkv_store_lock_exclusive(store.handle)
-    swiftmmkv_store_unlock_exclusive(store.handle)
-    swiftmmkv_store_unlock_exclusive(store.handle)
+    #expect(swiftmmkv_store_lock_exclusive(store.handle) == true)
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == true)
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == false)
     #expect(swiftmmkv_store_contains(store.handle, "flag") == true)
+  }
+
+  @Test func `An Unlock Gives Up Nothing That A Locked Body Holds`() throws {
+    let store = try CStore()
+    defer { store.destroy() }
+    let recorder = CCallbackRecorder()
+    let context = CReadingContext(store: store.handle, recorder: recorder)
+    let pointer = Unmanaged.passUnretained(context).toOpaque()
+
+    swiftmmkv_store_with_exclusive_lock(store.handle, pointer) { pointer, store in
+      let context = Unmanaged<CReadingContext>.fromOpaque(pointer!).takeUnretainedValue()
+      let didUnlock = swiftmmkv_store_unlock_exclusive(store)
+      context.recorder.record("unlocked:\(didUnlock)")
+      // The body still holds the lock, so a write from another thread waits for it to end.
+      let writer = Thread {
+        _ = swiftmmkv_store_set_bool(context.store, "flag", true, 0)
+        context.recorder.record("wrote")
+      }
+      writer.start()
+      usleep(100_000)
+      context.recorder.record("body done")
+    }
+    for _ in 0..<5000 where recorder.events.count < 3 {
+      usleep(1000)
+    }
+
+    #expect(recorder.events == ["unlocked:false", "body done", "wrote"])
+  }
+
+  @Test func `An Unlock Gives Up Nothing That Another Thread Took`() throws {
+    let store = try CStore()
+    defer { store.destroy() }
+    let recorder = CCallbackRecorder()
+    let context = CReadingContext(store: store.handle, recorder: recorder)
+
+    #expect(swiftmmkv_store_lock_exclusive(store.handle) == true)
+    let other = Thread {
+      context.recorder.record("unlocked:\(swiftmmkv_store_unlock_exclusive(context.store))")
+    }
+    other.start()
+    for _ in 0..<5000 where recorder.events.isEmpty {
+      usleep(1000)
+    }
+
+    #expect(recorder.events == ["unlocked:false"])
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == true)
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == false)
   }
 
   @Test func `A Lock On A Suspended Or Closed Store Takes Nothing`() throws {
@@ -1082,20 +1129,20 @@ import Testing
     defer { store.destroy() }
 
     swiftmmkv_store_suspend(store.handle)
-    swiftmmkv_store_lock_exclusive(store.handle)
+    #expect(swiftmmkv_store_lock_exclusive(store.handle) == false)
     #expect(swiftmmkv_store_set_bool(store.handle, "flag", true, 0) == false)
     // Nothing was taken, so resuming does not wait for the lock, and the unlock that
     // balances it gives nothing up.
     swiftmmkv_store_resume(store.handle)
-    swiftmmkv_store_lock_exclusive(store.handle)
+    #expect(swiftmmkv_store_lock_exclusive(store.handle) == true)
     #expect(swiftmmkv_store_set_bool(store.handle, "flag", true, 0) == true)
-    swiftmmkv_store_unlock_exclusive(store.handle)
-    swiftmmkv_store_unlock_exclusive(store.handle)
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == true)
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == false)
 
     swiftmmkv_store_close(store.handle)
-    swiftmmkv_store_lock_exclusive(store.handle)
+    #expect(swiftmmkv_store_lock_exclusive(store.handle) == false)
     #expect(swiftmmkv_store_contains(store.handle, "flag") == false)
-    swiftmmkv_store_unlock_exclusive(store.handle)
+    #expect(swiftmmkv_store_unlock_exclusive(store.handle) == false)
   }
 
   // MARK: - Changes

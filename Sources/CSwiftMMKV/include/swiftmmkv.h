@@ -440,17 +440,25 @@ void swiftmmkv_store_with_exclusive_lock(
 /// guard that unlocks when it is dropped. Prefer `swiftmmkv_store_with_exclusive_lock`
 /// otherwise, which cannot be left unbalanced.
 ///
-/// The lock is recursive, so a thread that holds it may take it again, and gives it up once
-/// for each time it took it. While the store is suspended, and once it is closed, this takes
-/// nothing, and every operation that follows is turned away.
-void swiftmmkv_store_lock_exclusive(swiftmmkv_store *_Nonnull store);
-/// Gives up the exclusive access the calling thread last took with
-/// `swiftmmkv_store_lock_exclusive`. Listeners are told about the keys that were changed in
-/// between once the thread has given up all it took, each key once.
+/// Returns whether it took the access. While the store is suspended, and once it is closed,
+/// it takes nothing and returns false, and every operation that follows is turned away.
 ///
-/// This does nothing on a thread that holds no exclusive access, which is how it balances a
-/// `swiftmmkv_store_lock_exclusive` that took nothing.
-void swiftmmkv_store_unlock_exclusive(swiftmmkv_store *_Nonnull store);
+/// The access belongs to the calling thread of the operating system, and is recursive: a
+/// thread that holds it may take it again, and gives it up once for each time it took it. A
+/// language that moves its tasks between threads must keep a task on its thread from this
+/// call to the unlock, or use `swiftmmkv_store_with_exclusive_lock`, whose body stays on one.
+bool swiftmmkv_store_lock_exclusive(swiftmmkv_store *_Nonnull store);
+/// Gives up the exclusive access the calling thread last took with
+/// `swiftmmkv_store_lock_exclusive`, and returns whether there was any to give up. Listeners
+/// are told about the keys that were changed in between once the thread has given up all it
+/// took, each key once.
+///
+/// This does nothing and returns false on a thread that took none, which is how it balances
+/// a `swiftmmkv_store_lock_exclusive` that returned false. It gives up nothing that
+/// `swiftmmkv_store_with_exclusive_lock` holds for its body, and nothing another thread took,
+/// so false after a lock that returned true means the two calls were on different threads,
+/// and the first still holds the access.
+bool swiftmmkv_store_unlock_exclusive(swiftmmkv_store *_Nonnull store);
 
 // MARK: - Changes
 
