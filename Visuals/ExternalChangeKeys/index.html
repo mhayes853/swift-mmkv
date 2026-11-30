@@ -144,14 +144,21 @@ table.ht td.bd{text-align:right}
 .pipe{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px}
 .pipe .arr{font:16px var(--mono);color:var(--dim)}
 .bytes{display:flex;align-items:stretch}
-.pipe > .bytes{max-width:100%;overflow-x:auto;padding-bottom:4px}
+.pipe > .bytes{max-width:100%;overflow-x:auto;padding-bottom:4px;gap:6px}
 .byte{font:12.5px var(--mono);padding:8px 10px;border:1.5px solid var(--line2);background:#151c29;text-align:center;white-space:nowrap}
 .byte + .byte{border-left:none}
 .byte small{display:block;font:10.5px var(--sans);color:var(--dim);margin-top:3px}
 .byte.h{border-color:var(--find);background:#0f2423}
 .grp{display:flex;flex-direction:column;align-items:stretch}
-.grp .byte:first-child{border-left:1.5px solid var(--find)}
-.grplab{font:11px var(--mono);color:var(--find);border-top:2px solid var(--find);margin-top:6px;padding-top:4px;text-align:center}
+.grp .byte.h:first-child{border-left:1.5px solid var(--find)}
+.byte.k{border-color:var(--mine);background:#111c33}
+.grp .byte.k:first-child{border-left:1.5px solid var(--mine)}
+.grplab.key{color:var(--mine);border-top-color:var(--mine)}
+.grplab.skip{color:var(--dim);border-top-color:var(--line2)}
+.defn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;font-size:14px;color:var(--muted);border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:rgba(10,13,19,.35);margin-bottom:18px;align-items:baseline}
+.defn .term{font:600 12.5px var(--mono);white-space:nowrap}
+.defn .no{grid-column:1 / -1;color:var(--dim);font-size:13px;border-top:1px solid var(--line);padding-top:8px;margin-top:2px}
+.grplab{width:0;min-width:100%;font:11px/1.35 var(--mono);color:var(--find);border-top:2px solid var(--find);margin-top:6px;padding-top:4px;text-align:center}
 .stepbox{font:12.5px var(--mono);border:1.5px solid var(--c);border-radius:8px;padding:8px 11px;background:color-mix(in srgb,var(--c) 9%,transparent);white-space:nowrap}
 .stepbox small{display:block;font:10.5px var(--sans);color:var(--dim);margin-top:3px}
 .pipe-notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px 18px;margin-top:16px;font-size:13.5px;color:var(--muted)}
@@ -188,18 +195,18 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
 <header class="hero">
   <div class="eyebrow">SwiftMMKV · External changes</div>
   <h1>How a store tells which keys another process changed</h1>
-  <p>Nothing about the change travels between the processes. The writer, which may run either core, writes the store as MMKV always has. The store that notices the change works out the keys itself, from what the file now holds. If the other process appended records, it reads those records' keys. If the other process rewrote the file, it compares every value with a hash of the value it saw before.</p>
+  <p>Nothing about the change travels between the processes. The writer, which may run either core, writes the store as MMKV always has. The store that notices the change works out the keys itself, from what the file now holds. If the other process appended records, it reads those records' keys. If the other process rewrote the file, it hashes each key's value and compares that with the hash of the key's value from before. The keys themselves are never hashed.</p>
   <div class="facts">
     <span class="fact">extra data in the files <b>none</b></span>
     <span class="fact">writers <b>either core</b></span>
     <span class="fact">readers that report keys <b>Swift engine only</b></span>
-    <span class="fact">memory while listening <b>one String + UInt64 per key</b></span>
+    <span class="fact">memory while listening <b>per key: its name + a value hash</b></span>
   </div>
 </header>
 <nav class="top" aria-label="Sections"><div class="in">
   <a href="#steps"><span class="n">01</span>Step by step</a>
   <a href="#flow"><span class="n">02</span>The whole flow</a>
-  <a href="#hashes"><span class="n">03</span>The per-key hashes</a>
+  <a href="#hashes"><span class="n">03</span>The value hashes</a>
   <a href="#cases"><span class="n">04</span>What a listener sees</a>
 </div></nav>
 <main>
@@ -244,7 +251,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     <div class="scroll">
     <svg viewBox="0 0 1080 1190" role="img" aria-labelledby="flow-title flow-desc">
       <title id="flow-title">Flow from another process's write to a listener's batch</title>
-      <desc id="flow-desc">Another process writes the data file and the meta file, and nothing else. On its next operation, this process compares the meta file with what it loaded. If the sequence is the same but the CRC or size changed, the other process appended: a partial load reads the new bytes, and if the hashes are built, the keys of the new records are read and reported. If the sequence changed, the other process rewrote the file: a full reload reads everything, and if the hashes are built, every value's hash is compared with the old one and the keys that differ are reported. If the new bytes fail their CRC, the append is treated as a rewrite. Without hashes, the change is reported as a whole-store change. The batches wait, merged, until listeners are called when the operation ends.</desc>
+      <desc id="flow-desc">Another process writes the data file and the meta file, and nothing else. On its next operation, this process compares the meta file with what it loaded. If the sequence is the same but the CRC or size changed, the other process appended: a partial load reads the new bytes, and if the value hashes are built, the keys of the new records are read and reported. If the sequence changed, the other process rewrote the file: a full reload reads everything, and if the value hashes are built, each key's value hash is compared with the one it had before and the keys that differ are reported. If the new bytes fail their CRC, the append is treated as a rewrite. Without value hashes, the change is reported as a whole-store change. The batches wait, merged, until listeners are called when the operation ends.</desc>
       <defs>
         <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#6b7891"/></marker>
         <marker id="ah-no" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff6b7d"/></marker>
@@ -311,7 +318,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
       <text class="dimt" x="242" y="664">yes</text>
 
       <polygon class="n ask" points="230,676 335,720 230,764 125,720"/>
-      <text class="t" x="230" y="716" style="font-size:13px">Hashes</text>
+      <text class="t" x="230" y="716" style="font-size:13px">Value hashes</text>
       <text class="t" x="230" y="733" style="font-size:13px">built?</text>
 
       <path class="edge" d="M230 764 V794" marker-end="url(#ah)"/>
@@ -321,7 +328,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
       <text class="t" x="230" y="821">Read the new records' keys</text>
       <text class="s" x="230" y="842">from the old end to the new end,</text>
       <text class="s" x="230" y="860">decrypting from that offset if encrypted,</text>
-      <text class="s" x="230" y="878">and update those keys' hashes</text>
+      <text class="s" x="230" y="878">and update those keys' value hashes</text>
 
       <path class="edge out" d="M230 892 V978" marker-end="url(#ah-out)"/>
       <text class="lab m" x="242" y="932">.externalKeys(keys)</text>
@@ -334,14 +341,14 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
       <path class="edge" d="M850 532 V674" marker-end="url(#ah)"/>
 
       <polygon class="n ask" points="850,676 955,720 850,764 745,720"/>
-      <text class="t" x="850" y="716" style="font-size:13px">Hashes</text>
+      <text class="t" x="850" y="716" style="font-size:13px">Value hashes</text>
       <text class="t" x="850" y="733" style="font-size:13px">built?</text>
 
       <path class="edge" d="M850 764 V794" marker-end="url(#ah)"/>
       <text class="dimt" x="862" y="784">yes</text>
 
       <rect class="n find" x="710" y="796" width="280" height="96" rx="10"/>
-      <text class="t" x="850" y="821">Compare every value's hash</text>
+      <text class="t" x="850" y="821">Compare each key's value hash</text>
       <text class="s" x="850" y="842">with the one from before the load: keys</text>
       <text class="s" x="850" y="860">that differ or are new, in record order,</text>
       <text class="s" x="850" y="878">then keys now gone, sorted</text>
@@ -380,50 +387,64 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
 </section>
 
 <section class="scene" id="hashes">
-  <div class="sh"><span class="num">03</span><h2>The per-key hashes</h2></div>
-  <p class="lede">To compare values across a rewrite, B has to remember what every value was before. MMKV's index can't help here: it keeps no copies of keys or values, only where each record sits in the mapped file, and a rewrite replaces that file. So while something listens, B keeps a small table with one 64-bit hash per key.</p>
+  <div class="sh"><span class="num">03</span><h2>The value hashes</h2></div>
+  <p class="lede">To compare values across a rewrite, B has to remember what every value was before. MMKV's index can't help here: it keeps no copies of keys or values, only where each record sits in the mapped file, and a rewrite replaces that file. So while something listens, B keeps a table that maps each key to a 64-bit hash of that key's value.</p>
 
   <div class="card">
-    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:14px">What gets hashed</div>
+    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:14px">What gets hashed: the value, not the key</div>
+    <div class="defn">
+      <span class="term" style="color:var(--mine)">key</span><span>The key's name, copied from its record and stored as a <code>String</code>. It is not hashed; it is what the table is looked up by.</span>
+      <span class="term" style="color:var(--find)">value hash</span><span>A 64-bit <code>Hasher</code> result over the bytes of that key's value, exactly as the record stores them. This is the only thing hashed.</span>
+      <span class="no">So the table is <code>[String: UInt64]</code>, from key to value hash. Nothing hashes the key, the key and value together, or the whole record.</span>
+    </div>
     <div class="pipe">
       <div class="bytes" aria-label="A record: key length, key, value length, then the value">
-        <div class="byte">01<small>key length</small></div>
-        <div class="byte">a<small>key</small></div>
-        <div class="byte">06<small>value length</small></div>
+        <div class="grp">
+          <div class="bytes">
+            <div class="byte k">01<small>key length</small></div>
+            <div class="byte k">a<small>key</small></div>
+          </div>
+          <div class="grplab key">key: kept as a String</div>
+        </div>
+        <div class="grp">
+          <div class="bytes"><div class="byte">06<small>value length</small></div></div>
+          <div class="grplab skip">not hashed</div>
+        </div>
         <div class="grp">
           <div class="bytes">
             <div class="byte h">01<small>length</small></div>
             <div class="byte h">"9"<small>string</small></div>
             <div class="byte h">4 bytes<small>expiry, if any</small></div>
           </div>
-          <div class="grplab">the value, as stored</div>
+          <div class="grplab">value as stored: hashed</div>
         </div>
       </div>
       <span class="arr">→</span>
-      <div class="stepbox" style="--c:var(--find)">Hasher<small>combine(bytes:)</small></div>
+      <div class="stepbox" style="--c:var(--find)">Hasher<small>combine(bytes: value)</small></div>
       <span class="arr">→</span>
-      <div class="stepbox" style="--c:var(--find)">0x52f9…<small>UInt64</small></div>
+      <div class="stepbox" style="--c:var(--find)">0x52f9…<small>value hash, UInt64</small></div>
       <span class="arr">→</span>
-      <div class="stepbox" style="--c:var(--mine)">"a" → 0x52f9…<small>[String: UInt64]</small></div>
+      <div class="stepbox" style="--c:var(--mine)">"a" → 0x52f9…<small>key → value hash</small></div>
     </div>
     <div class="pipe-notes">
       <div><b>Bytes, not types.</b> The hash covers a value exactly as MMKV stores it, so it works the same for every value type. A different expiry counts as a different value.</div>
       <div><b>Decrypted first.</b> In an encrypted store, B hashes the plaintext, so encrypting the same value differently doesn't look like a change.</div>
       <div><b>Removed means gone.</b> A removal is a record with an empty value, and it takes the key out of the table.</div>
-      <div><b>Hashed in one process.</b> Both sides of a comparison are hashed by B, so <code>Hasher</code>'s per-process seed doesn't matter.</div>
+      <div><b>Compared per key.</b> Two keys holding the same value have the same value hash. That doesn't matter: each value hash is only compared with the one its own key had before.</div>
+      <div><b>Hashed in one process.</b> Both value hashes in a comparison are computed by B, so <code>Hasher</code>'s per-process seed doesn't matter.</div>
     </div>
   </div>
 
   <div class="card" style="margin-top:14px">
-    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:2px">How B keeps the table current</div>
-    <p class="lede" style="margin:4px 0 4px">One table, through a store's life. Each row is an event, and on the right is the table just after it.</p>
+    <div class="sub" style="font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--find);margin-bottom:2px">How B keeps the value hashes current</div>
+    <p class="lede" style="margin:4px 0 4px">One table of keys and their value hashes, through a store's life. Each row is an event, and on the right is the table just after it.</p>
     <div class="tl" id="tl"></div>
   </div>
 
   <div class="points">
     <div class="point"><b>Built under the shared file lock</b>The table is built from the index, which points into the mapped file. So B takes the shared lock and first checks that the meta file still describes what it loaded. If another process wrote in between, building waits: the operation that loads that write reports it as <code>.wholeStore(.externalChange)</code> and then builds the table.</div>
-    <div class="point"><b>Only while listening</b>A store that nobody subscribes to, or that only one process opens, keeps no table and pays nothing. A listening store pays one <code>String</code> and one <code>UInt64</code> per key.</div>
-    <div class="point"><b>A collision could hide a change</b>If a changed value hashed to the same 64 bits as the old one, a rewrite would leave that key out. In practice this is negligible. Appended keys are read straight from the records and never depend on hashes.</div>
+    <div class="point"><b>Only while listening</b>A store that nobody subscribes to, or that only one process opens, keeps no table and pays nothing. A listening store pays, per key, the key's name as a <code>String</code> and its value hash as a <code>UInt64</code>.</div>
+    <div class="point"><b>A collision could hide a change</b>If a changed value hashed to the same 64 bits as the old one, a rewrite would leave that key out. In practice this is negligible. Appended keys are read straight from the records and never depend on value hashes.</div>
   </div>
 </section>
 
@@ -437,10 +458,10 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
       <tbody>
         <tr><td>Sets <code>a</code> and removes <code>b</code></td><td><span class="tag ap">append</span>two new records</td><td class="out"><code>.externalKeys(["a", "b"])</code></td></tr>
         <tr><td>Sets <code>a</code> to the value it already had</td><td><span class="tag ap">append</span>a new record for <code>a</code><span class="why">Appended keys are reported without comparing values.</span></td><td class="out"><code>.externalKeys(["a"])</code></td></tr>
-        <tr><td>Sets <code>a</code>, and the file fills and is compacted</td><td><span class="tag rw">rewrite</span>only <code>a</code>'s hash differs</td><td class="out"><code>.externalKeys(["a"])</code></td></tr>
-        <tr><td>Trims the file without changing a value</td><td><span class="tag rw">rewrite</span>every hash matches</td><td class="out">no batch</td></tr>
+        <tr><td>Sets <code>a</code>, and the file fills and is compacted</td><td><span class="tag rw">rewrite</span>only <code>a</code>'s value hash differs</td><td class="out"><code>.externalKeys(["a"])</code></td></tr>
+        <tr><td>Trims the file without changing a value</td><td><span class="tag rw">rewrite</span>every value hash matches</td><td class="out">no batch</td></tr>
         <tr><td>Calls <code>removeAll()</code> on keys <code>b</code> and <code>a</code></td><td><span class="tag rw">rewrite</span>every key is gone</td><td class="out"><code>.externalKeys(["a", "b"])</code><span class="why">Keys that are gone come sorted.</span></td></tr>
-        <tr><td>Writes anything while this store has no hashes</td><td><span class="tag wh">fallback</span>nothing to compare with</td><td class="out"><code>.wholeStore(.externalChange)</code></td></tr>
+        <tr><td>Writes anything while this store has no value hashes</td><td><span class="tag wh">fallback</span>nothing to compare with</td><td class="out"><code>.wholeStore(.externalChange)</code></td></tr>
         <tr><td>Writes anything, and this store runs on the C++ engine</td><td><span class="tag wh">fallback</span>the C++ core only reports that something changed</td><td class="out"><code>.wholeStore(.externalChange)</code></td></tr>
       </tbody>
     </table>
@@ -477,7 +498,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
   var steps = [
     {
       title: "Two processes share a store",
-      text: "Process A writes the store, and it may run either core. Process B runs the Swift engine, and something in it is subscribed, so B keeps a hash of every value it has loaded. B has read the whole file, so what it loaded matches the meta file.",
+      text: "Process A writes the store, and it may run either core. Process B runs the Swift engine, and something in it is subscribed, so B keeps a table of each key's value hash: a hash of the value's stored bytes, looked up by the key's name. B has read the whole file, so what it loaded matches the meta file.",
       a: null, recs: base, mark: 3, meta: m1,
       b: { op: null, loaded: m1, table: t0 }, out: []
     },
@@ -502,7 +523,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     },
     {
       title: "B reads the new records' keys",
-      text: "The new records are exactly what A wrote, so their keys are the keys that changed: a and b. B updates their hashes: a gets the hash of its new value, and b, which no longer has a value, leaves the table. In an encrypted store, B starts decrypting at the byte where it stopped.",
+      text: "The new records are exactly what A wrote, so their keys are the keys that changed: a and b. B updates their value hashes: a's becomes the hash of \"9\", and b, which no longer has a value, leaves the table. In an encrypted store, B starts decrypting at the byte where it stopped.",
       a: null, recs: appendedRead, mark: 5, meta: m2,
       b: {
         op: 'store.value(forKey: "c")', loaded: m2,
@@ -518,7 +539,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     },
     {
       title: "B writes a key of its own",
-      text: "B's own writes append records too. While B holds the exclusive file lock, and before the record is encrypted, B records the new value's hash, so the table stays current without rereading anything. Listeners receive this as a local change.",
+      text: "B's own writes append records too. While B holds the exclusive file lock, and before the record is encrypted, B records the hash of d's new value, so the table stays current without rereading anything. Listeners receive this as a local change.",
       a: null, recs: withD, mark: 6, meta: m3, metaChg: ["size", "crc"],
       b: {
         op: 'store.set("5", forKey: "d")', loaded: m3,
@@ -534,13 +555,13 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     },
     {
       title: "B sees a new sequence",
-      text: "At B's next check, the sequence has changed, so A rewrote the file. B does a full reload, as MMKV always does, but first it sets its hash table aside.",
+      text: "At B's next check, the sequence has changed, so A rewrote the file. B does a full reload, as MMKV always does, but first it sets its value hashes aside.",
       a: null, recs: rewritten, mark: null, rewrote: true, meta: m4,
-      b: { op: "store.checkForExternalChanges()", loaded: m3, cmp: m4, verdict: "New sequence: A rewrote the file. B reloads all of it.", vc: "var(--ask)", table: t2, tableLabel: "Hash table, set aside" }, out: [b1, b2]
+      b: { op: "store.checkForExternalChanges()", loaded: m3, cmp: m4, verdict: "New sequence: A rewrote the file. B reloads all of it.", vc: "var(--ask)", table: t2, tableLabel: "value hashes by key, set aside" }, out: [b1, b2]
     },
     {
       title: "B compares every value's hash",
-      text: "B hashes every value it just loaded and compares each one with the hash it set aside. The hashes for a and d match, but c's differs, so c is the key A changed. A key that had a hash before but no value now would be reported too, after the others, sorted.",
+      text: "B hashes every value it just loaded and compares each one with the value hash the same key had before. The value hashes of a and d match, but c's differs, so c is the key A changed. A key that had a value hash before but has no value now would be reported too, after the others, sorted.",
       a: null, recs: rewrittenRead, mark: 3, rewrote: true, meta: m4,
       b: {
         op: "store.checkForExternalChanges()", loaded: m4, before: true,
@@ -550,7 +571,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     },
     {
       title: "The listener is told",
-      text: "Only c is reported. Had the compaction changed no value, B would deliver no batch at all. Without a hash table to compare against, the most B could report is .wholeStore(.externalChange).",
+      text: "Only c is reported. Had the compaction changed no value, B would deliver no batch at all. Without value hashes to compare against, the most B could report is .wholeStore(.externalChange).",
       a: null, recs: rewritten, mark: 3, rewrote: true, meta: m4,
       b: { op: null, loaded: m4, table: [{ k: "a", h: H.a9, of: '"9"' }, { k: "c", h: H.c4, of: '"4"' }, { k: "d", h: H.d5, of: '"5"' }] },
       out: [b1, b2, b3], fresh: 2
@@ -575,8 +596,8 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
   function tableHTML(rows, before) {
     if (!rows.length) return '<div class="empty">empty</div>';
     var head = before
-      ? "<tr><th>key</th><th>before</th><th>now</th><th></th></tr>"
-      : "<tr><th>key</th><th>hash</th><th>of</th><th></th></tr>";
+      ? "<tr><th>key</th><th>value hash before</th><th>value hash now</th><th></th></tr>"
+      : "<tr><th>key</th><th>value hash</th><th>of value</th><th></th></tr>";
     return '<table class="ht"><thead>' + head + "</thead><tbody>" + rows.map(function (r) {
       var badge = r.st ? '<span class="badge ' + r.st + '">' + BADGE[r.st] + "</span>" : "";
       var mid = before ? "<td>" + r.was + "</td><td>" + r.h + "</td>" : "<td>" + r.h + '</td><td class="of">' + esc(r.of) + "</td>";
@@ -622,7 +643,7 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
     h += '<div class="sub">running</div>' + (b.op ? '<div class="action">' + esc(b.op) + "</div>" : '<div class="idle">between operations</div>');
     h += '<div class="sub">what B loaded' + (b.cmp ? ", against the meta file" : "") + "</div>" + metaHTML(b.loaded, null, b.cmp);
     if (b.verdict) h += '<div class="verdict" style="--c:' + b.vc + '">' + b.verdict + "</div>";
-    h += '<div class="sub">' + (b.tableLabel || "hash table") + "</div>" + tableHTML(b.table, b.before);
+    h += '<div class="sub">' + (b.tableLabel || "value hashes, by key") + "</div>" + tableHTML(b.table, b.before);
     el("st-b").innerHTML = h;
 
     el("st-out").innerHTML = s.out.length
@@ -649,11 +670,11 @@ footer{max-width:1140px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-
   };
   var events = [
     { who: "B", title: "Subscribes to the store", text: "The first subscription to a multi-process store turns tracking on. Before that, B keeps no table.", st: "empty", rows: [] },
-    { who: "B", title: "The subscribe call ends", text: "B takes the shared file lock, checks that the meta file still matches what it loaded, and hashes every value in its index.", st: "current",
+    { who: "B", title: "The subscribe call ends", text: "B takes the shared file lock, checks that the meta file still matches what it loaded, and hashes the value of every key in its index.", st: "current",
       rows: [{ k: "a", h: H.a1, of: '"1"', st: "add" }, { k: "b", h: H.b2, of: '"2"', st: "add" }, { k: "c", h: H.c3, of: '"3"', st: "add" }] },
-    { who: "B", title: 'Sets d = "5"', text: "While B holds the exclusive file lock, and before the record is encrypted, B records the hash of the value it is appending. Its own writes never make it reread the file.", st: "current",
+    { who: "B", title: 'Sets d = "5"', text: "While B holds the exclusive file lock, and before the record is encrypted, B records the hash of d's value. Its own writes never make it reread the file.", st: "current",
       rows: [{ k: "a", h: H.a1, of: '"1"' }, { k: "b", h: H.b2, of: '"2"' }, { k: "c", h: H.c3, of: '"3"' }, { k: "d", h: H.d5, of: '"5"', st: "add" }] },
-    { who: "A", title: 'Sets a = "9" and removes b', text: "At B's next operation, the partial load reads A's records. Each key gets the hash of its value now, and the removed key leaves the table. Those keys are what B reports.", st: "current",
+    { who: "A", title: 'Sets a = "9" and removes b', text: "At B's next operation, the partial load reads A's records. Each of those keys gets the hash of its new value, and the removed key leaves the table. Those keys are what B reports.", st: "current",
       rows: [{ k: "a", h: H.a9, of: '"9"', st: "upd" }, { k: "b", h: H.b2, of: '"2"', st: "del" }, { k: "c", h: H.c3, of: '"3"' }, { k: "d", h: H.d5, of: '"5"' }] },
     { who: "B", title: "Trims or compacts the file itself", text: "When B rewrites the file, it drops the table rather than patching it, since a rewrite can change any record's bytes. B's own rewrite is not reported as external.", st: "dropped", rows: [] },
     { who: "B", title: "That operation ends", text: "The table is built again from the index, under the shared lock, the same way as after subscribing.", st: "current",
