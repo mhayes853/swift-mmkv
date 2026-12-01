@@ -132,9 +132,9 @@ type Error struct {
 // Error implements the error interface.
 func (e *Error) Error() string {
 	if e.Message != "" {
-		return fmt.Sprintf("swiftmmkv: %s (%s)", e.Message, e.Status)
+		return fmt.Sprintf("swiftmmkv: %s (%s)", e.Message, e.Status.String())
 	}
-	return fmt.Sprintf("swiftmmkv: %s (code %d)", e.Status, e.Code)
+	return fmt.Sprintf("swiftmmkv: %s (code %d)", e.Status.String(), e.Code)
 }
 
 // Unwrap returns e.Status so errors.Is(err, Status...) matches this error.
