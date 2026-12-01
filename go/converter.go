@@ -12,20 +12,20 @@ type Reader struct {
 	key   string
 }
 
-func (r *Reader) Bool() (bool, bool)         { return r.store.Bool(r.key) }
-func (r *Reader) Int() (int, bool)           { return r.store.Int(r.key) }
-func (r *Reader) Uint() (uint, bool)         { return r.store.Uint(r.key) }
-func (r *Reader) Int32() (int32, bool)       { return r.store.Int32(r.key) }
-func (r *Reader) Uint32() (uint32, bool)     { return r.store.Uint32(r.key) }
-func (r *Reader) Int64() (int64, bool)       { return r.store.Int64(r.key) }
-func (r *Reader) Uint64() (uint64, bool)     { return r.store.Uint64(r.key) }
-func (r *Reader) Float32() (float32, bool)   { return r.store.Float32(r.key) }
-func (r *Reader) Float64() (float64, bool)   { return r.store.Float64(r.key) }
-func (r *Reader) String() (string, bool)     { return r.store.String(r.key) }
-func (r *Reader) Bytes() ([]byte, bool)      { return r.store.Bytes(r.key) }
-func (r *Reader) Strings() ([]string, bool)  { return r.store.Strings(r.key) }
-func (r *Reader) Number() (int64, bool)      { return r.store.Number(r.key) }
-func (r *Reader) ValueSize() (int, bool)     { return r.store.ValueSize(r.key) }
+func (r *Reader) Bool() (bool, bool)        { return r.store.Bool(r.key) }
+func (r *Reader) Int() (int, bool)          { return r.store.Int(r.key) }
+func (r *Reader) Uint() (uint, bool)        { return r.store.Uint(r.key) }
+func (r *Reader) Int32() (int32, bool)      { return r.store.Int32(r.key) }
+func (r *Reader) Uint32() (uint32, bool)    { return r.store.Uint32(r.key) }
+func (r *Reader) Int64() (int64, bool)      { return r.store.Int64(r.key) }
+func (r *Reader) Uint64() (uint64, bool)    { return r.store.Uint64(r.key) }
+func (r *Reader) Float32() (float32, bool)  { return r.store.Float32(r.key) }
+func (r *Reader) Float64() (float64, bool)  { return r.store.Float64(r.key) }
+func (r *Reader) String() (string, bool)    { return r.store.String(r.key) }
+func (r *Reader) Bytes() ([]byte, bool)     { return r.store.Bytes(r.key) }
+func (r *Reader) Strings() ([]string, bool) { return r.store.Strings(r.key) }
+func (r *Reader) Number() (int64, bool)     { return r.store.Number(r.key) }
+func (r *Reader) ValueSize() (int, bool)    { return r.store.ValueSize(r.key) }
 
 // Writer writes a single key's representation inside a Converter, carrying the
 // write's Expiry options automatically.
@@ -115,7 +115,7 @@ type funcConverter[T any] struct {
 	write func(w *Writer, value T) (bool, error)
 }
 
-func (c funcConverter[T]) Read(r *Reader) (T, bool, error)      { return c.read(r) }
+func (c funcConverter[T]) Read(r *Reader) (T, bool, error)        { return c.read(r) }
 func (c funcConverter[T]) Write(w *Writer, value T) (bool, error) { return c.write(w, value) }
 
 // JSON returns a Converter that stores values as UTF-8 JSON strings using
