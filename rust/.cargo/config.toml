@@ -1,0 +1,4 @@
+# SwiftMMKV targets macOS 13+; rustc defaults MACOSX_DEPLOYMENT_TARGET to 11.0 on arm64,
+# which makes ld back-deploy libswift_Concurrency.dylib via @rpath instead of /usr/lib/swift.
+[env]
+MACOSX_DEPLOYMENT_TARGET = { value = "13.0", force = false }
