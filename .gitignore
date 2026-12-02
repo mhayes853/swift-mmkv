@@ -4,4 +4,5 @@
 .DS_Store
 Package.resolved
 rust/target/
+rust/Cargo.lock
 
