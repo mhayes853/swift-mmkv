@@ -155,6 +155,7 @@ jobs:
     container: swift:6.3.3
     env:
       CC: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
     steps:
       - uses: actions/checkout@v4
 
