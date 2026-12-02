@@ -887,6 +887,12 @@ impl Store {
 ///
 /// This guard is intentionally `!Send` and `!Sync` so it cannot be moved to another thread or
 /// held across `.await` points on a multi-threaded executor.
+///
+/// ```compile_fail
+/// use swiftmmkv::Store;
+/// fn assert_send<T: Send>() {}
+/// assert_send::<swiftmmkv::ExclusiveGuard<'_>>();
+/// ```
 pub struct ExclusiveGuard<'a> {
     store: &'a Store,
     unlocked: bool,

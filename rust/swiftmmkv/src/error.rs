@@ -138,11 +138,9 @@ pub enum Error {
     RekeyFailed,
     /// The store is open in this process, so its files cannot be removed or replaced.
     StoreIsOpen,
-    /// Some stores in the directory are open in this process; `removed` others were deleted.
-    StoresAreOpen {
-        /// Number of closed stores removed before reporting open ones.
-        removed: usize,
-    },
+    /// Some stores in the directory are open in this process and were left alone while the rest
+    /// were removed.
+    StoresAreOpen,
     /// The directory exists but its contents cannot be listed.
     DirectoryUnreadable,
     /// The store is suspended and turned the operation away.
@@ -153,16 +151,10 @@ pub enum Error {
     BackupFailed,
     /// The store could not be overwritten with its copy in the backup directory.
     RestoreFailed,
-    /// Some stores could not be backed up; `backed_up` others succeeded.
-    StoresNotBackedUp {
-        /// Number of stores backed up successfully.
-        backed_up: usize,
-    },
-    /// Some stores could not be restored; `restored` others succeeded.
-    StoresNotRestored {
-        /// Number of stores restored successfully.
-        restored: usize,
-    },
+    /// Some stores could not be backed up; the others were.
+    StoresNotBackedUp,
+    /// Some stores could not be restored; the others were.
+    StoresNotRestored,
     /// The backup copy does not match its checksum.
     BackupInvalid,
     /// The backup directory is the same as the store directory.
@@ -202,14 +194,6 @@ pub enum Error {
 impl Error {
     /// Constructs an [`Error`] from a raw C status code, returning `Ok(())` for `SWIFTMMKV_OK`.
     pub(crate) fn from_status(code: raw::swiftmmkv_status) -> Result<()> {
-        Self::from_status_with_count(code, 0)
-    }
-
-    /// Constructs an [`Error`] from a raw C status code and a partial-completion count.
-    pub(crate) fn from_status_with_count(
-        code: raw::swiftmmkv_status,
-        completed: usize,
-    ) -> Result<()> {
         let Some(status) = Status::from_raw(code) else {
             return Ok(());
         };
@@ -218,18 +202,14 @@ impl Error {
             Status::InvalidEncryptionKey => Self::InvalidEncryptionKey,
             Status::RekeyFailed => Self::RekeyFailed,
             Status::StoreIsOpen => Self::StoreIsOpen,
-            Status::StoresAreOpen => Self::StoresAreOpen { removed: completed },
+            Status::StoresAreOpen => Self::StoresAreOpen,
             Status::DirectoryUnreadable => Self::DirectoryUnreadable,
             Status::StoreIsSuspended => Self::StoreIsSuspended,
             Status::InvalidArgument => Self::InvalidArgument,
             Status::BackupFailed => Self::BackupFailed,
             Status::RestoreFailed => Self::RestoreFailed,
-            Status::StoresNotBackedUp => Self::StoresNotBackedUp {
-                backed_up: completed,
-            },
-            Status::StoresNotRestored => Self::StoresNotRestored {
-                restored: completed,
-            },
+            Status::StoresNotBackedUp => Self::StoresNotBackedUp,
+            Status::StoresNotRestored => Self::StoresNotRestored,
             Status::BackupInvalid => Self::BackupInvalid,
             Status::BackupIsStoreDirectory => Self::BackupIsStoreDirectory,
             Status::WriteFailed => Self::WriteFailed,
@@ -251,14 +231,14 @@ impl Error {
             Self::InvalidEncryptionKey => Some(Status::InvalidEncryptionKey),
             Self::RekeyFailed => Some(Status::RekeyFailed),
             Self::StoreIsOpen => Some(Status::StoreIsOpen),
-            Self::StoresAreOpen { .. } => Some(Status::StoresAreOpen),
+            Self::StoresAreOpen => Some(Status::StoresAreOpen),
             Self::DirectoryUnreadable => Some(Status::DirectoryUnreadable),
             Self::StoreIsSuspended => Some(Status::StoreIsSuspended),
             Self::InvalidArgument => Some(Status::InvalidArgument),
             Self::BackupFailed => Some(Status::BackupFailed),
             Self::RestoreFailed => Some(Status::RestoreFailed),
-            Self::StoresNotBackedUp { .. } => Some(Status::StoresNotBackedUp),
-            Self::StoresNotRestored { .. } => Some(Status::StoresNotRestored),
+            Self::StoresNotBackedUp => Some(Status::StoresNotBackedUp),
+            Self::StoresNotRestored => Some(Status::StoresNotRestored),
             Self::BackupInvalid => Some(Status::BackupInvalid),
             Self::BackupIsStoreDirectory => Some(Status::BackupIsStoreDirectory),
             Self::WriteFailed => Some(Status::WriteFailed),
@@ -288,27 +268,6 @@ impl fmt::Display for Error {
         match self {
             Self::OtherStatus { code, message } => {
                 write!(f, "swiftmmkv error ({code}): {message}")
-            }
-            Self::StoresAreOpen { removed } => {
-                write!(
-                    f,
-                    "{} ({removed} other store(s) removed)",
-                    Status::StoresAreOpen.message()
-                )
-            }
-            Self::StoresNotBackedUp { backed_up } => {
-                write!(
-                    f,
-                    "{} ({backed_up} other store(s) backed up)",
-                    Status::StoresNotBackedUp.message()
-                )
-            }
-            Self::StoresNotRestored { restored } => {
-                write!(
-                    f,
-                    "{} ({restored} other store(s) restored)",
-                    Status::StoresNotRestored.message()
-                )
             }
             Self::Locked => {
                 write!(

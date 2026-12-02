@@ -72,14 +72,14 @@ impl Directory {
     /// Deletes the files of every store in this directory, returning the number removed.
     ///
     /// Stores that are open in this process are left alone and reported with
-    /// [`Error::StoresAreOpen`], which carries the count of closed stores that were removed.
+    /// [`Error::StoresAreOpen`] after the other stores have been removed.
     pub fn remove_all_stores(&self) -> Result<usize> {
         check_abi_version()?;
         let c_dir = path_to_cstring(&self.path)?;
         let mut count: usize = 0;
         let status =
             unsafe { raw::swiftmmkv_directory_remove_all_stores(c_dir.as_ptr(), &mut count) };
-        Error::from_status_with_count(status, count)?;
+        Error::from_status(status)?;
         Ok(count)
     }
 
@@ -104,7 +104,7 @@ impl Directory {
 
     /// Copies every store in this directory into `backup_dir`, returning the number backed up.
     ///
-    /// On partial failure, returns [`Error::StoresNotBackedUp`] with the count that succeeded.
+    /// On partial failure, returns [`Error::StoresNotBackedUp`].
     pub fn back_up_all_stores(&self, backup_dir: impl AsRef<Path>) -> Result<usize> {
         check_abi_version()?;
         let c_dir = path_to_cstring(&self.path)?;
@@ -117,7 +117,7 @@ impl Directory {
                 &mut count,
             )
         };
-        Error::from_status_with_count(status, count)?;
+        Error::from_status(status)?;
         Ok(count)
     }
 
@@ -143,7 +143,7 @@ impl Directory {
     /// Overwrites stores in this directory with their copies in `backup_dir`, returning the
     /// number restored.
     ///
-    /// On partial failure, returns [`Error::StoresNotRestored`] with the count that succeeded.
+    /// On partial failure, returns [`Error::StoresNotRestored`].
     pub fn restore_all_stores(&self, backup_dir: impl AsRef<Path>) -> Result<usize> {
         check_abi_version()?;
         let c_dir = path_to_cstring(&self.path)?;
@@ -156,7 +156,7 @@ impl Directory {
                 &mut count,
             )
         };
-        Error::from_status_with_count(status, count)?;
+        Error::from_status(status)?;
         Ok(count)
     }
 }
