@@ -153,6 +153,37 @@ swiftmmkv_expiry swiftmmkv_expiry_after(double seconds);
 /// second, and a moment later than MMKV can record, which is in 2106, means never.
 swiftmmkv_expiry swiftmmkv_expiry_at(double seconds_since_1970);
 
+// MARK: - External Changes
+
+/// How a multi-process store watches for changes made by another process or another copy of MMKV.
+///
+/// Make one with the functions below. Its bits are private to the library and can change from
+/// one version to the next, so never build one by hand or keep one outside the process. It is
+/// a plain value: there is nothing to release, and it can be copied, kept, and used from any
+/// thread.
+///
+/// Watching runs only while the store has at least one active listener, pauses while the store
+/// is suspended, and stops when the store is closed. Only multi-process stores on the Swift
+/// engine watch for external changes automatically. Single-process stores ignore this option.
+typedef uint64_t swiftmmkv_external_changes;
+
+/// Cross-process notifications between swift-mmkv instances plus polling at the default
+/// interval (250 ms) for other writers. Zero is always this value.
+#define SWIFTMMKV_EXTERNAL_CHANGES_DEFAULT 0ULL
+
+/// Cross-process notifications between swift-mmkv instances, with no polling timer.
+swiftmmkv_external_changes swiftmmkv_external_changes_notifications_only(void);
+/// Polls the store's mapped metadata every `interval_seconds`, optionally also posting and
+/// listening for cross-process notifications.
+///
+/// Positive intervals shorter than 1 millisecond are clamped to 1 millisecond. An interval that
+/// is not a finite positive number makes a value that `swiftmmkv_store_open` rejects with
+/// `SWIFTMMKV_INVALID_ARGUMENT`.
+swiftmmkv_external_changes swiftmmkv_external_changes_polling(
+  double interval_seconds, bool notifications);
+/// Checks only on reads, writes, and `swiftmmkv_store_check_for_external_changes`.
+swiftmmkv_external_changes swiftmmkv_external_changes_manual(void);
+
 // MARK: - Configuration
 
 /// Whether anything other than this copy of MMKV may have a store's files open. Every opener
@@ -255,6 +286,14 @@ void swiftmmkv_configuration_set_item_size_limit(
 /// with.
 void swiftmmkv_configuration_set_default_expiry(
   swiftmmkv_configuration *_Nonnull configuration, swiftmmkv_expiry expiry);
+/// Sets how a multi-process store watches for external changes, which is
+/// `SWIFTMMKV_EXTERNAL_CHANGES_DEFAULT` unless this says otherwise.
+///
+/// A value that was not made by the functions of "External Changes", or a polling interval
+/// that is not a finite positive number, fails `swiftmmkv_store_open` with
+/// `SWIFTMMKV_INVALID_ARGUMENT`.
+void swiftmmkv_configuration_set_external_changes(
+  swiftmmkv_configuration *_Nonnull configuration, swiftmmkv_external_changes external_changes);
 
 // MARK: - Stores
 

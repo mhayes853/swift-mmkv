@@ -164,6 +164,72 @@ public func swiftmmkv_expiry_at(_ secondsSince1970: Double) -> swiftmmkv_expiry 
   makeExpiry(.at, secondsSince1970)
 }
 
+// MARK: - External Changes
+
+// A `swiftmmkv_external_changes` holds one of the cases below in its top four bits, and a
+// polling interval in nanoseconds in the sixty under them. Zero is `.default`, as the header
+// promises.
+
+private enum ExternalChangesCase: UInt64 {
+  case notificationsOnly = 1
+  case manual = 2
+  case polling = 3
+  case pollingWithNotifications = 4
+}
+
+private let externalChangesPayloadBits: UInt64 = 60
+private let externalChangesMaxNanoseconds: UInt64 = (1 << externalChangesPayloadBits) - 1
+private let externalChangesMinNanoseconds: UInt64 = 1_000_000  // 1 ms
+
+private func makeExternalChanges(
+  _ value: swiftmmkv_external_changes
+) -> MMKVConfiguration.ExternalChanges? {
+  guard value != SWIFTMMKV_EXTERNAL_CHANGES_DEFAULT else { return .default }
+  let tag = value >> externalChangesPayloadBits
+  let payload = value & externalChangesMaxNanoseconds
+  return switch ExternalChangesCase(rawValue: tag) {
+  case .notificationsOnly:
+    payload == 0 ? .notificationsOnly : nil
+  case .manual:
+    payload == 0 ? .manual : nil
+  case .polling:
+    payload >= externalChangesMinNanoseconds
+      ? .polling(every: .nanoseconds(Int64(payload)), notifications: false) : nil
+  case .pollingWithNotifications:
+    payload >= externalChangesMinNanoseconds
+      ? .polling(every: .nanoseconds(Int64(payload)), notifications: true) : nil
+  case nil:
+    nil
+  }
+}
+
+@c @implementation
+public func swiftmmkv_external_changes_notifications_only() -> swiftmmkv_external_changes {
+  ExternalChangesCase.notificationsOnly.rawValue << externalChangesPayloadBits
+}
+
+@c @implementation
+public func swiftmmkv_external_changes_polling(
+  _ intervalSeconds: Double,
+  _ notifications: Bool
+) -> swiftmmkv_external_changes {
+  guard intervalSeconds.isFinite, intervalSeconds > 0 else { return .max }
+  let scaled = intervalSeconds * 1_000_000_000
+  let nanoseconds: UInt64
+  if scaled >= Double(externalChangesMaxNanoseconds) {
+    nanoseconds = externalChangesMaxNanoseconds
+  } else {
+    nanoseconds = max(UInt64(scaled.rounded(.up)), externalChangesMinNanoseconds)
+  }
+  let tag: ExternalChangesCase = notifications ? .pollingWithNotifications : .polling
+  return tag.rawValue << externalChangesPayloadBits | nanoseconds
+}
+
+@c @implementation
+public func swiftmmkv_external_changes_manual() -> swiftmmkv_external_changes {
+  ExternalChangesCase.manual.rawValue << externalChangesPayloadBits
+}
+
 // MARK: - Buffers
 
 /// Copies `strings` into a caller's buffer as a packed list, if all of it fits, and reports its
@@ -404,6 +470,14 @@ public func swiftmmkv_configuration_set_default_expiry(
 ) {
   // The store's default is not an expiry that a store can have for its default.
   configuration.configuration.set(\.defaultExpiry, to: makeExpiry(expiry).flatMap { $0 })
+}
+
+@c @implementation
+public func swiftmmkv_configuration_set_external_changes(
+  _ configuration: OpaquePointer,
+  _ externalChanges: swiftmmkv_external_changes
+) {
+  configuration.configuration.set(\.externalChanges, to: makeExternalChanges(externalChanges))
 }
 
 // MARK: - Stores
