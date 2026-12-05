@@ -42,25 +42,34 @@ func handleCallbackPanic(r any) {
 	slog.Error("swiftmmkv: panic recovered in callback", "panic", r)
 }
 
+func callSafe(fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			handleCallbackPanic(r)
+		}
+	}()
+	fn()
+}
+
 type lockedCallbackState struct {
 	fn       LockedCallback
 	panicked bool
 	panicVal any
 }
 
-type changeCallbackState struct {
-	fn      ChangeCallback
+type releasable interface {
+	runRelease()
+}
+
+type callbackBox[F any] struct {
+	fn      F
 	release ContextRelease
 }
 
-type logCallbackState struct {
-	fn      LogCallback
-	release ContextRelease
-}
-
-type integrityCallbackState struct {
-	fn      IntegrityFailureCallback
-	release ContextRelease
+func (b *callbackBox[F]) runRelease() {
+	if b.release != nil {
+		b.release()
+	}
 }
 
 //export swiftmmkvGoLockedCallback
@@ -77,33 +86,24 @@ func swiftmmkvGoLockedCallback(handle C.uintptr_t, store *C.swiftmmkv_store) {
 
 //export swiftmmkvGoChangeCallback
 func swiftmmkvGoChangeCallback(handle C.uintptr_t, cbatch *C.swiftmmkv_change_batch) {
-	state := cgo.Handle(handle).Value().(*changeCallbackState)
+	state := cgo.Handle(handle).Value().(*callbackBox[ChangeCallback])
 	if state.fn == nil {
 		return
 	}
 	// Copy keys and fields out of C memory before invoking user code, as the C batch
 	// and its strings are valid only until this callback returns.
-	var keys []string
 	count := int(cbatch.key_count)
+	keys := make([]string, count)
 	if count > 0 && cbatch.keys != nil {
-		cKeys := unsafe.Slice(cbatch.keys, count)
-		keys = make([]string, count)
-		for i, ck := range cKeys {
+		for i, ck := range unsafe.Slice(cbatch.keys, count) {
 			keys[i] = C.GoString(ck)
 		}
-	} else {
-		keys = []string{}
 	}
 	batch := ChangeBatch{
 		Keys:       keys,
 		IsExternal: bool(cbatch.is_external),
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			handleCallbackPanic(r)
-		}
-	}()
-	state.fn(batch)
+	callSafe(func() { state.fn(batch) })
 }
 
 //export swiftmmkvGoLogCallback
@@ -115,19 +115,12 @@ func swiftmmkvGoLogCallback(
 	function *C.char,
 	line C.int32_t,
 ) {
-	state := cgo.Handle(handle).Value().(*logCallbackState)
+	state := cgo.Handle(handle).Value().(*callbackBox[LogCallback])
 	if state.fn == nil {
 		return
 	}
-	goText := C.GoString(text)
-	goFile := C.GoString(file)
-	goFunc := C.GoString(function)
-	defer func() {
-		if r := recover(); r != nil {
-			handleCallbackPanic(r)
-		}
-	}()
-	state.fn(LogLevel(level), goText, goFile, goFunc, int32(line))
+	goText, goFile, goFunc := C.GoString(text), C.GoString(file), C.GoString(function)
+	callSafe(func() { state.fn(LogLevel(level), goText, goFile, goFunc, int32(line)) })
 }
 
 //export swiftmmkvGoIntegrityFailureCallback
@@ -136,17 +129,12 @@ func swiftmmkvGoIntegrityFailureCallback(
 	id *C.char,
 	kind C.swiftmmkv_integrity_failure_kind,
 ) {
-	state := cgo.Handle(handle).Value().(*integrityCallbackState)
+	state := cgo.Handle(handle).Value().(*callbackBox[IntegrityFailureCallback])
 	if state.fn == nil {
 		return
 	}
 	goID := C.GoString(id)
-	defer func() {
-		if r := recover(); r != nil {
-			handleCallbackPanic(r)
-		}
-	}()
-	state.fn(goID, IntegrityFailureKind(kind))
+	callSafe(func() { state.fn(goID, IntegrityFailureKind(kind)) })
 }
 
 //export swiftmmkvGoContextRelease
@@ -154,23 +142,7 @@ func swiftmmkvGoContextRelease(handle C.uintptr_t) {
 	h := cgo.Handle(handle)
 	val := h.Value()
 	h.Delete()
-	defer func() {
-		if r := recover(); r != nil {
-			handleCallbackPanic(r)
-		}
-	}()
-	switch state := val.(type) {
-	case *changeCallbackState:
-		if state.release != nil {
-			state.release()
-		}
-	case *logCallbackState:
-		if state.release != nil {
-			state.release()
-		}
-	case *integrityCallbackState:
-		if state.release != nil {
-			state.release()
-		}
+	if rel, ok := val.(releasable); ok {
+		callSafe(rel.runRelease)
 	}
 }

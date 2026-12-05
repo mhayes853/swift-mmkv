@@ -1,9 +1,11 @@
 package swiftmmkv
 
 import (
+	"bytes"
 	"encoding"
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
 // Reader reads a single key's stored representation inside a Converter.
@@ -51,55 +53,41 @@ func (w *Writer) writeOrStage(apply func(s *Store, key string, opts []WriteOptio
 func (w *Writer) SetBool(v bool) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetBool(k, v, opts...) })
 }
-
 func (w *Writer) SetInt(v int) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetInt(k, v, opts...) })
 }
-
 func (w *Writer) SetUint(v uint) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetUint(k, v, opts...) })
 }
-
 func (w *Writer) SetInt32(v int32) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetInt32(k, v, opts...) })
 }
-
 func (w *Writer) SetUint32(v uint32) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetUint32(k, v, opts...) })
 }
-
 func (w *Writer) SetInt64(v int64) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetInt64(k, v, opts...) })
 }
-
 func (w *Writer) SetUint64(v uint64) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetUint64(k, v, opts...) })
 }
-
 func (w *Writer) SetFloat32(v float32) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetFloat32(k, v, opts...) })
 }
-
 func (w *Writer) SetFloat64(v float64) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetFloat64(k, v, opts...) })
 }
-
 func (w *Writer) SetString(v string) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetString(k, v, opts...) })
 }
-
 func (w *Writer) SetBytes(v []byte) bool {
-	cp := make([]byte, len(v))
-	copy(cp, v)
+	cp := bytes.Clone(v)
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetBytes(k, cp, opts...) })
 }
-
 func (w *Writer) SetStrings(v []string) bool {
-	cp := make([]string, len(v))
-	copy(cp, v)
+	cp := slices.Clone(v)
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetStrings(k, cp, opts...) })
 }
-
 func (w *Writer) SetNumber(v int64) bool {
 	return w.writeOrStage(func(s *Store, k string, opts []WriteOption) bool { return s.SetNumber(k, v, opts...) })
 }
@@ -118,6 +106,41 @@ type funcConverter[T any] struct {
 func (c funcConverter[T]) Read(r *Reader) (T, bool, error)        { return c.read(r) }
 func (c funcConverter[T]) Write(w *Writer, value T) (bool, error) { return c.write(w, value) }
 
+func mappedConverter[T, U any](
+	readRaw func(*Reader) (U, bool),
+	writeRaw func(*Writer, U) bool,
+	encode func(T) (U, error),
+	decode func(U) (T, error),
+) Converter[T] {
+	return funcConverter[T]{
+		read: func(r *Reader) (T, bool, error) {
+			var zero T
+			if decode == nil {
+				return zero, false, errors.New("swiftmmkv: nil decode function")
+			}
+			rawVal, ok := readRaw(r)
+			if !ok {
+				return zero, false, nil
+			}
+			v, err := decode(rawVal)
+			if err != nil {
+				return zero, false, err
+			}
+			return v, true, nil
+		},
+		write: func(w *Writer, value T) (bool, error) {
+			if encode == nil {
+				return false, errors.New("swiftmmkv: nil encode function")
+			}
+			rawVal, err := encode(value)
+			if err != nil {
+				return false, err
+			}
+			return writeRaw(w, rawVal), nil
+		},
+	}
+}
+
 // JSON returns a Converter that stores values as UTF-8 JSON strings using
 // encoding/json, compatible with Swift's Codable JSON coder, Python's JSON
 // converter, and react-native-mmkv.
@@ -125,10 +148,7 @@ func JSON[T any]() Converter[T] {
 	return TextConverter(
 		func(v T) (string, error) {
 			b, err := json.Marshal(v)
-			if err != nil {
-				return "", err
-			}
-			return string(b), nil
+			return string(b), err
 		},
 		func(s string) (T, error) {
 			var v T
@@ -142,76 +162,19 @@ func JSON[T any]() Converter[T] {
 // 64-bit floating-point numbers (compatible with JavaScript / react-native-mmkv).
 func NumberConverter() Converter[int64] {
 	return funcConverter[int64]{
-		read: func(r *Reader) (int64, bool, error) {
-			v, ok := r.Number()
-			return v, ok, nil
-		},
-		write: func(w *Writer, v int64) (bool, error) {
-			return w.SetNumber(v), nil
-		},
+		read:  func(r *Reader) (int64, bool, error) { v, ok := r.Number(); return v, ok, nil },
+		write: func(w *Writer, v int64) (bool, error) { return w.SetNumber(v), nil },
 	}
 }
 
 // TextConverter builds a Converter from encode and decode functions over strings.
 func TextConverter[T any](encode func(T) (string, error), decode func(string) (T, error)) Converter[T] {
-	return funcConverter[T]{
-		read: func(r *Reader) (T, bool, error) {
-			var zero T
-			if decode == nil {
-				return zero, false, errors.New("swiftmmkv: nil decode function in TextConverter")
-			}
-			text, ok := r.String()
-			if !ok {
-				return zero, false, nil
-			}
-			v, err := decode(text)
-			if err != nil {
-				return zero, false, err
-			}
-			return v, true, nil
-		},
-		write: func(w *Writer, value T) (bool, error) {
-			if encode == nil {
-				return false, errors.New("swiftmmkv: nil encode function in TextConverter")
-			}
-			text, err := encode(value)
-			if err != nil {
-				return false, err
-			}
-			return w.SetString(text), nil
-		},
-	}
+	return mappedConverter((*Reader).String, (*Writer).SetString, encode, decode)
 }
 
 // BytesConverter builds a Converter from encode and decode functions over byte slices.
 func BytesConverter[T any](encode func(T) ([]byte, error), decode func([]byte) (T, error)) Converter[T] {
-	return funcConverter[T]{
-		read: func(r *Reader) (T, bool, error) {
-			var zero T
-			if decode == nil {
-				return zero, false, errors.New("swiftmmkv: nil decode function in BytesConverter")
-			}
-			data, ok := r.Bytes()
-			if !ok {
-				return zero, false, nil
-			}
-			v, err := decode(data)
-			if err != nil {
-				return zero, false, err
-			}
-			return v, true, nil
-		},
-		write: func(w *Writer, value T) (bool, error) {
-			if encode == nil {
-				return false, errors.New("swiftmmkv: nil encode function in BytesConverter")
-			}
-			data, err := encode(value)
-			if err != nil {
-				return false, err
-			}
-			return w.SetBytes(data), nil
-		},
-	}
+	return mappedConverter((*Reader).Bytes, (*Writer).SetBytes, encode, decode)
 }
 
 // TextMarshalerConverter returns a Converter for types whose pointer implements
@@ -224,10 +187,7 @@ func TextMarshalerConverter[T any, PT interface {
 	return TextConverter(
 		func(v T) (string, error) {
 			b, err := PT(&v).MarshalText()
-			if err != nil {
-				return "", err
-			}
-			return string(b), nil
+			return string(b), err
 		},
 		func(s string) (T, error) {
 			var v T
@@ -245,9 +205,7 @@ func BinaryMarshalerConverter[T any, PT interface {
 	encoding.BinaryUnmarshaler
 }]() Converter[T] {
 	return BytesConverter(
-		func(v T) ([]byte, error) {
-			return PT(&v).MarshalBinary()
-		},
+		func(v T) ([]byte, error) { return PT(&v).MarshalBinary() },
 		func(b []byte) (T, error) {
 			var v T
 			err := PT(&v).UnmarshalBinary(b)

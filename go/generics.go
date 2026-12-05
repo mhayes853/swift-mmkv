@@ -14,109 +14,71 @@ type Value interface {
 		~string | ~[]byte | ~[]string
 }
 
+var stringSliceType = reflect.TypeOf([]string(nil))
+
 // Get reads a value of type T stored under key.
 func Get[T Value](s *Store, key string) (T, bool) {
-	var zero T
-	switch any(zero).(type) {
-	case bool:
-		v, ok := s.Bool(key)
-		return any(v).(T), ok
-	case int:
-		v, ok := s.Int(key)
-		return any(v).(T), ok
-	case uint:
-		v, ok := s.Uint(key)
-		return any(v).(T), ok
-	case int32:
-		v, ok := s.Int32(key)
-		return any(v).(T), ok
-	case uint32:
-		v, ok := s.Uint32(key)
-		return any(v).(T), ok
-	case int64:
-		v, ok := s.Int64(key)
-		return any(v).(T), ok
-	case uint64:
-		v, ok := s.Uint64(key)
-		return any(v).(T), ok
-	case float32:
-		v, ok := s.Float32(key)
-		return any(v).(T), ok
-	case float64:
-		v, ok := s.Float64(key)
-		return any(v).(T), ok
-	case string:
-		v, ok := s.String(key)
-		return any(v).(T), ok
-	case []byte:
-		v, ok := s.Bytes(key)
-		return any(v).(T), ok
-	case []string:
-		v, ok := s.Strings(key)
-		return any(v).(T), ok
-	}
-
-	// Defined types backed by one of the Value primitives (e.g. type Theme string).
-	rv := reflect.New(reflect.TypeOf(zero)).Elem()
+	var out T
+	rv := reflect.ValueOf(&out).Elem()
 	switch rv.Kind() {
 	case reflect.Bool:
 		v, ok := s.Bool(key)
 		if !ok {
-			return zero, false
+			return out, false
 		}
 		rv.SetBool(v)
 	case reflect.Int:
 		v, ok := s.Int(key)
 		if !ok {
-			return zero, false
+			return out, false
 		}
 		rv.SetInt(int64(v))
 	case reflect.Uint:
 		v, ok := s.Uint(key)
 		if !ok {
-			return zero, false
+			return out, false
 		}
 		rv.SetUint(uint64(v))
 	case reflect.Int32:
 		v, ok := s.Int32(key)
 		if !ok {
-			return zero, false
+			return out, false
 		}
 		rv.SetInt(int64(v))
 	case reflect.Uint32:
 		v, ok := s.Uint32(key)
 		if !ok {
-			return zero, false
+			return out, false
 		}
 		rv.SetUint(uint64(v))
 	case reflect.Int64:
 		v, ok := s.Int64(key)
 		if !ok {
-			return zero, false
+			return out, false
 		}
 		rv.SetInt(v)
 	case reflect.Uint64:
 		v, ok := s.Uint64(key)
 		if !ok {
-			return zero, false
+			return out, false
 		}
 		rv.SetUint(v)
 	case reflect.Float32:
 		v, ok := s.Float32(key)
 		if !ok {
-			return zero, false
+			return out, false
 		}
 		rv.SetFloat(float64(v))
 	case reflect.Float64:
 		v, ok := s.Float64(key)
 		if !ok {
-			return zero, false
+			return out, false
 		}
 		rv.SetFloat(v)
 	case reflect.String:
 		v, ok := s.String(key)
 		if !ok {
-			return zero, false
+			return out, false
 		}
 		rv.SetString(v)
 	case reflect.Slice:
@@ -124,49 +86,22 @@ func Get[T Value](s *Store, key string) (T, bool) {
 		case reflect.Uint8:
 			v, ok := s.Bytes(key)
 			if !ok {
-				return zero, false
+				return out, false
 			}
 			rv.SetBytes(v)
 		case reflect.String:
 			v, ok := s.Strings(key)
 			if !ok {
-				return zero, false
+				return out, false
 			}
 			rv.Set(reflect.ValueOf(v).Convert(rv.Type()))
 		}
 	}
-	return rv.Interface().(T), true
+	return out, true
 }
 
 // Set stores value under key and reports whether the store accepted it.
 func Set[T Value](s *Store, key string, value T, opts ...WriteOption) bool {
-	switch v := any(value).(type) {
-	case bool:
-		return s.SetBool(key, v, opts...)
-	case int:
-		return s.SetInt(key, v, opts...)
-	case uint:
-		return s.SetUint(key, v, opts...)
-	case int32:
-		return s.SetInt32(key, v, opts...)
-	case uint32:
-		return s.SetUint32(key, v, opts...)
-	case int64:
-		return s.SetInt64(key, v, opts...)
-	case uint64:
-		return s.SetUint64(key, v, opts...)
-	case float32:
-		return s.SetFloat32(key, v, opts...)
-	case float64:
-		return s.SetFloat64(key, v, opts...)
-	case string:
-		return s.SetString(key, v, opts...)
-	case []byte:
-		return s.SetBytes(key, v, opts...)
-	case []string:
-		return s.SetStrings(key, v, opts...)
-	}
-
 	rv := reflect.ValueOf(value)
 	switch rv.Kind() {
 	case reflect.Bool:
@@ -194,7 +129,7 @@ func Set[T Value](s *Store, key string, value T, opts ...WriteOption) bool {
 		case reflect.Uint8:
 			return s.SetBytes(key, rv.Bytes(), opts...)
 		case reflect.String:
-			return s.SetStrings(key, rv.Convert(reflect.TypeOf([]string(nil))).Interface().([]string), opts...)
+			return s.SetStrings(key, rv.Convert(stringSliceType).Interface().([]string), opts...)
 		}
 	}
 	return false
@@ -297,11 +232,10 @@ func SetManyConverted[T any](s *Store, values map[string]T, c Converter[T], opts
 		if err != nil {
 			return false, err
 		}
-		if !ok || sw.apply == nil {
-			staged = append(staged, entry{key: k, apply: nil})
-		} else {
-			staged = append(staged, entry{key: k, apply: sw.apply})
+		if !ok {
+			sw.apply = nil
 		}
+		staged = append(staged, entry{key: k, apply: sw.apply})
 	}
 	allOK := true
 	locked, err := s.Exclusive(func() error {

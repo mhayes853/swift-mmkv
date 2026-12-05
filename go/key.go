@@ -64,7 +64,10 @@ func (k Key[T]) ValueSize(s *Store) (int, bool) { return s.ValueSize(k.name) }
 // operation that may have changed k. When k is missing, ok is false and value
 // is k's default (or zero value).
 func (k Key[T]) Observe(s *Store, fn func(value T, ok bool)) CancelFunc {
-	return observeValue(s, k.name, func() (T, bool) { return k.Get(s) }, fn)
+	if fn == nil {
+		return func() {}
+	}
+	return observeKey(s, k.name, func() { fn(k.Get(s)) })
 }
 
 // Values yields k's current value and then each subsequent value as k changes.
@@ -72,7 +75,7 @@ func (k Key[T]) Observe(s *Store, fn func(value T, ok bool)) CancelFunc {
 // cancelled, the caller breaks out of the loop, or s is closed. While s is
 // suspended, no values are yielded.
 func (k Key[T]) Values(ctx context.Context, s *Store) iter.Seq2[T, bool] {
-	return valuesSeq(ctx, s, k.name, func() (T, bool) { return k.Get(s) })
+	return valuesSeq2(ctx, s, k.name, func() (T, bool) { return k.Get(s) })
 }
 
 // ConvertedKey pairs a key name with a Converter[T] and an optional default value.
@@ -138,7 +141,10 @@ func (k ConvertedKey[T]) ValueSize(s *Store) (int, bool) { return s.ValueSize(k.
 // Observe calls fn immediately with k's current value and again after each
 // operation that may have changed k.
 func (k ConvertedKey[T]) Observe(s *Store, fn func(value T, ok bool, err error)) CancelFunc {
-	return observeConverted(s, k.name, func() (T, bool, error) { return k.Get(s) }, fn)
+	if fn == nil {
+		return func() {}
+	}
+	return observeKey(s, k.name, func() { fn(k.Get(s)) })
 }
 
 // Values yields k's current value and then each subsequent value as k changes.
@@ -146,7 +152,7 @@ func (k ConvertedKey[T]) Observe(s *Store, fn func(value T, ok bool, err error))
 // a default is configured and the key is missing, a pointer to a copy of the
 // default is yielded. Decode errors are yielded as (nil, err).
 func (k ConvertedKey[T]) Values(ctx context.Context, s *Store) iter.Seq2[*T, error] {
-	return valuesConvertedSeq(ctx, s, k.name, func() (*T, error) {
+	return valuesSeq2(ctx, s, k.name, func() (*T, error) {
 		v, ok, err := k.Get(s)
 		if err != nil {
 			return nil, err

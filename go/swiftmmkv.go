@@ -6,6 +6,7 @@
 package swiftmmkv
 
 import (
+	"bytes"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -49,21 +50,10 @@ type Recovery int32
 
 const (
 	// RecoveryDiscard discards the file's contents and starts empty (default).
-	RecoveryDiscard Recovery = iota
+	RecoveryDiscard Recovery = Recovery(raw.RecoveryDiscard)
 	// RecoveryRecover keeps whichever key-value pairs can still be read.
-	RecoveryRecover
+	RecoveryRecover Recovery = Recovery(raw.RecoveryRecover)
 )
-
-func (r Recovery) toRaw() (raw.Recovery, bool) {
-	switch r {
-	case RecoveryDiscard:
-		return raw.RecoveryDiscard, true
-	case RecoveryRecover:
-		return raw.RecoveryRecover, true
-	default:
-		return -1, false
-	}
-}
 
 // FileProtection sets the Apple data protection class applied to a writable
 // store's files each time it is opened. It has no effect on other platforms.
@@ -72,25 +62,12 @@ type FileProtection int32
 const (
 	// FileProtectionCompleteUntilFirstUserAuth makes files readable after the
 	// device has been unlocked once since boot (default).
-	FileProtectionCompleteUntilFirstUserAuth FileProtection = iota
+	FileProtectionCompleteUntilFirstUserAuth FileProtection = FileProtection(raw.FileProtectionCompleteUntilFirstUserAuthentication)
 	// FileProtectionNone makes files readable even before first unlock.
-	FileProtectionNone
+	FileProtectionNone FileProtection = FileProtection(raw.FileProtectionNone)
 	// FileProtectionUnchanged leaves existing file protection attributes alone.
-	FileProtectionUnchanged
+	FileProtectionUnchanged FileProtection = FileProtection(raw.FileProtectionUnchanged)
 )
-
-func (p FileProtection) toRaw() (raw.FileProtection, bool) {
-	switch p {
-	case FileProtectionCompleteUntilFirstUserAuth:
-		return raw.FileProtectionCompleteUntilFirstUserAuthentication, true
-	case FileProtectionNone:
-		return raw.FileProtectionNone, true
-	case FileProtectionUnchanged:
-		return raw.FileProtectionUnchanged, true
-	default:
-		return -1, false
-	}
-}
 
 // Encryption configures the cipher and key for a store.
 // Its zero value (NoEncryption) leaves the store unencrypted.
@@ -104,29 +81,21 @@ var NoEncryption Encryption
 
 // AES128 encrypts a store with AES-128-CFB using a 1-to-16-byte key.
 func AES128(key []byte) Encryption {
-	cp := make([]byte, len(key))
-	copy(cp, key)
-	return Encryption{kind: raw.EncryptionAES128, key: cp}
+	return Encryption{kind: raw.EncryptionAES128, key: bytes.Clone(key)}
 }
 
 // AES128String encrypts a store with AES-128-CFB using the UTF-8 bytes of key,
 // matching how react-native-mmkv encodes string encryption keys.
-func AES128String(key string) Encryption {
-	return AES128([]byte(key))
-}
+func AES128String(key string) Encryption { return AES128([]byte(key)) }
 
 // AES256 encrypts a store with AES-256-CFB using a 1-to-32-byte key.
 func AES256(key []byte) Encryption {
-	cp := make([]byte, len(key))
-	copy(cp, key)
-	return Encryption{kind: raw.EncryptionAES256, key: cp}
+	return Encryption{kind: raw.EncryptionAES256, key: bytes.Clone(key)}
 }
 
 // AES256String encrypts a store with AES-256-CFB using the UTF-8 bytes of key,
 // matching how react-native-mmkv encodes string encryption keys.
-func AES256String(key string) Encryption {
-	return AES256([]byte(key))
-}
+func AES256String(key string) Encryption { return AES256([]byte(key)) }
 
 // Config describes which store to open and how to open it.
 // Configuration is passed by value to Open; there is no global configuration.
@@ -173,14 +142,6 @@ func Open(cfg Config) (*Store, error) {
 	if !ok {
 		return nil, statusError(raw.StatusInvalidArgument)
 	}
-	rawRecovery, ok := cfg.Recovery.toRaw()
-	if !ok {
-		return nil, statusError(raw.StatusInvalidArgument)
-	}
-	rawProtection, ok := cfg.FileProtection.toRaw()
-	if !ok {
-		return nil, statusError(raw.StatusInvalidArgument)
-	}
 
 	cCfg := raw.ConfigurationCreate(cfg.Directory, rawMode)
 	defer raw.ConfigurationDestroy(cCfg)
@@ -198,8 +159,8 @@ func Open(cfg Config) (*Store, error) {
 	if cfg.ExpectedCapacity > 0 {
 		raw.ConfigurationSetExpectedCapacity(cCfg, uint(cfg.ExpectedCapacity))
 	}
-	raw.ConfigurationSetRecovery(cCfg, rawRecovery)
-	raw.ConfigurationSetFileProtection(cCfg, rawProtection)
+	raw.ConfigurationSetRecovery(cCfg, raw.Recovery(cfg.Recovery))
+	raw.ConfigurationSetFileProtection(cCfg, raw.FileProtection(cfg.FileProtection))
 	raw.ConfigurationSetCompareBeforeSet(cCfg, cfg.CompareBeforeSet)
 	if cfg.ItemSizeLimit > 0 {
 		raw.ConfigurationSetItemSizeLimit(cCfg, uint(cfg.ItemSizeLimit))
@@ -212,7 +173,6 @@ func Open(cfg Config) (*Store, error) {
 	if status != raw.StatusOK {
 		return nil, statusError(status)
 	}
-
 	return newStore(handle, canonicalDir(cfg.Directory), id), nil
 }
 
@@ -221,23 +181,19 @@ func Open(cfg Config) (*Store, error) {
 func TemporaryConfig() (Config, error) {
 	cCfg := raw.ConfigurationCreateTemporary()
 	defer raw.ConfigurationDestroy(cCfg)
-	dir := raw.ConfigurationDirectory(cCfg)
 	return Config{
-		Directory: dir,
+		Directory: raw.ConfigurationDirectory(cCfg),
 		Mode:      ModeSingleProcess,
 	}, nil
 }
 
 // OpenTemporary opens a single-process store in a new temporary directory.
 func OpenTemporary() (*Store, error) {
-	cCfg := raw.ConfigurationCreateTemporary()
-	defer raw.ConfigurationDestroy(cCfg)
-	dir := raw.ConfigurationDirectory(cCfg)
-	handle, status := raw.StoreOpen(cCfg)
-	if status != raw.StatusOK {
-		return nil, statusError(status)
+	cfg, err := TemporaryConfig()
+	if err != nil {
+		return nil, err
 	}
-	return newStore(handle, canonicalDir(dir), DefaultStoreID), nil
+	return Open(cfg)
 }
 
 func canonicalDir(dir string) string {
@@ -255,8 +211,6 @@ func newStore(handle raw.Store, dir, id string) *Store {
 		handle: handle,
 		files:  storeFiles{dir: dir, id: id},
 	}
-	runtime.AddCleanup(s, func(h raw.Store) {
-		raw.StoreDestroy(h)
-	}, handle)
+	runtime.AddCleanup(s, raw.StoreDestroy, handle)
 	return s
 }

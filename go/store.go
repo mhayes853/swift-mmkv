@@ -42,6 +42,16 @@ type Store struct {
 	files  storeFiles
 }
 
+func adjustHeldLock(key lockKey, delta int) {
+	heldLocksMu.Lock()
+	if next := heldLocks[key] + delta; next <= 0 {
+		delete(heldLocks, key)
+	} else {
+		heldLocks[key] = next
+	}
+	heldLocksMu.Unlock()
+}
+
 func (s *Store) isLockedOnCurrentThread() bool {
 	tid := raw.CurrentOSThreadID()
 	heldLocksMu.Lock()
@@ -422,30 +432,19 @@ func (s *Store) Exclusive(fn func() error) (locked bool, err error) {
 	}
 	locked = true
 
-	tid := raw.CurrentOSThreadID()
-	key := lockKey{files: s.files, tid: tid}
-	heldLocksMu.Lock()
-	heldLocks[key]++
-	heldLocksMu.Unlock()
+	key := lockKey{files: s.files, tid: raw.CurrentOSThreadID()}
+	adjustHeldLock(key, +1)
 
 	defer func() {
 		// Decrement lock depth before unlocking so listeners notified during
 		// unlock are not treated as running inside the locked block.
-		heldLocksMu.Lock()
-		if heldLocks[key] <= 1 {
-			delete(heldLocks, key)
-		} else {
-			heldLocks[key]--
-		}
-		heldLocksMu.Unlock()
+		adjustHeldLock(key, -1)
 
 		unlocked := raw.StoreUnlockExclusive(s.handle)
 		runtime.KeepAlive(s)
 		if !unlocked {
 			// The original OS thread still holds the lock.
-			heldLocksMu.Lock()
-			heldLocks[key]++
-			heldLocksMu.Unlock()
+			adjustHeldLock(key, +1)
 			err = errors.Join(err, ErrLockThreadMismatch)
 		}
 	}()

@@ -74,14 +74,8 @@ type Expiry = uint64
 
 const ExpiryDefault Expiry = C.SWIFTMMKV_EXPIRY_DEFAULT
 
-func ExpiryNever() Expiry {
-	return Expiry(C.swiftmmkv_expiry_never())
-}
-
-func ExpiryAfter(seconds float64) Expiry {
-	return Expiry(C.swiftmmkv_expiry_after(C.double(seconds)))
-}
-
+func ExpiryNever() Expiry                { return Expiry(C.swiftmmkv_expiry_never()) }
+func ExpiryAfter(seconds float64) Expiry { return Expiry(C.swiftmmkv_expiry_after(C.double(seconds))) }
 func ExpiryAt(secondsSince1970 float64) Expiry {
 	return Expiry(C.swiftmmkv_expiry_at(C.double(secondsSince1970)))
 }
@@ -158,11 +152,11 @@ func ConfigurationDirectory(configuration Configuration) string {
 			C.size_t(len(buf)),
 			&outLen,
 		)
-		n := int(outLen)
-		if n < len(buf) {
+		if n := int(outLen); n < len(buf) {
 			return string(buf[:n])
+		} else {
+			buf = make([]byte, n+1)
 		}
-		buf = make([]byte, n+1)
 	}
 }
 
@@ -175,14 +169,10 @@ func ConfigurationSetReadOnly(configuration Configuration, readOnly bool) {
 }
 
 func ConfigurationSetEncryption(configuration Configuration, encryption Encryption, key []byte) {
-	var ptr unsafe.Pointer
-	if len(key) > 0 {
-		ptr = unsafe.Pointer(&key[0])
-	}
 	C.swiftmmkv_configuration_set_encryption(
 		configuration.ptr,
 		C.swiftmmkv_encryption(encryption),
-		ptr,
+		bytesPtr(key),
 		C.size_t(len(key)),
 	)
 }
@@ -225,14 +215,37 @@ func StoreOpen(configuration Configuration) (Store, Status) {
 	return Store{ptr: outStore}, status
 }
 
-func StoreDestroy(store Store) {
-	C.swiftmmkv_store_destroy(store.ptr)
+func StoreDestroy(store Store) { C.swiftmmkv_store_destroy(store.ptr) }
+
+// Internal helpers
+
+func hasNUL(s string) bool { return strings.IndexByte(s, 0) >= 0 }
+
+func bytesPtr(b []byte) unsafe.Pointer {
+	if len(b) == 0 {
+		return nil
+	}
+	return unsafe.Pointer(&b[0])
 }
 
-// Helpers for NUL checks and packed string lists
+func withCString(s string, fn func(*C.char) bool) bool {
+	if hasNUL(s) {
+		return false
+	}
+	cs := C.CString(s)
+	defer C.free(unsafe.Pointer(cs))
+	return fn(cs)
+}
 
-func hasNUL(s string) bool {
-	return strings.IndexByte(s, 0) >= 0
+func withOptionalCString(s *string) (*C.char, func(), bool) {
+	if s == nil {
+		return nil, func() {}, true
+	}
+	if hasNUL(*s) {
+		return nil, func() {}, false
+	}
+	cs := C.CString(*s)
+	return cs, func() { C.free(unsafe.Pointer(cs)) }, true
 }
 
 func packStrings(values []string) ([]byte, bool) {
@@ -272,380 +285,232 @@ func unpackStrings(buf []byte, count int) []string {
 	return out
 }
 
+func readPackedStrings(call func(buf *C.char, cap C.size_t, outSize, outCount *C.size_t) bool) ([]string, bool) {
+	buf := make([]byte, 256)
+	for {
+		var outSize, outCount C.size_t
+		if !call((*C.char)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)), &outSize, &outCount) {
+			return nil, false
+		}
+		if size := int(outSize); size <= len(buf) {
+			return unpackStrings(buf[:size], int(outCount)), true
+		} else {
+			buf = make([]byte, size)
+		}
+	}
+}
+
 // Writes
 
 func StoreSetBool(store Store, key string, value bool, expiry Expiry) bool {
-	if hasNUL(key) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	return bool(C.swiftmmkv_store_set_bool(store.ptr, cKey, C.bool(value), C.swiftmmkv_expiry(expiry)))
+	return withCString(key, func(ck *C.char) bool {
+		return bool(C.swiftmmkv_store_set_bool(store.ptr, ck, C.bool(value), C.swiftmmkv_expiry(expiry)))
+	})
 }
 
 func StoreSetInt32(store Store, key string, value int32, expiry Expiry) bool {
-	if hasNUL(key) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	return bool(C.swiftmmkv_store_set_int32(store.ptr, cKey, C.int32_t(value), C.swiftmmkv_expiry(expiry)))
+	return withCString(key, func(ck *C.char) bool {
+		return bool(C.swiftmmkv_store_set_int32(store.ptr, ck, C.int32_t(value), C.swiftmmkv_expiry(expiry)))
+	})
 }
 
 func StoreSetUint32(store Store, key string, value uint32, expiry Expiry) bool {
-	if hasNUL(key) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	return bool(C.swiftmmkv_store_set_uint32(store.ptr, cKey, C.uint32_t(value), C.swiftmmkv_expiry(expiry)))
+	return withCString(key, func(ck *C.char) bool {
+		return bool(C.swiftmmkv_store_set_uint32(store.ptr, ck, C.uint32_t(value), C.swiftmmkv_expiry(expiry)))
+	})
 }
 
 func StoreSetInt64(store Store, key string, value int64, expiry Expiry) bool {
-	if hasNUL(key) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	return bool(C.swiftmmkv_store_set_int64(store.ptr, cKey, C.int64_t(value), C.swiftmmkv_expiry(expiry)))
+	return withCString(key, func(ck *C.char) bool {
+		return bool(C.swiftmmkv_store_set_int64(store.ptr, ck, C.int64_t(value), C.swiftmmkv_expiry(expiry)))
+	})
 }
 
 func StoreSetUint64(store Store, key string, value uint64, expiry Expiry) bool {
-	if hasNUL(key) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	return bool(C.swiftmmkv_store_set_uint64(store.ptr, cKey, C.uint64_t(value), C.swiftmmkv_expiry(expiry)))
+	return withCString(key, func(ck *C.char) bool {
+		return bool(C.swiftmmkv_store_set_uint64(store.ptr, ck, C.uint64_t(value), C.swiftmmkv_expiry(expiry)))
+	})
 }
 
 func StoreSetFloat(store Store, key string, value float32, expiry Expiry) bool {
-	if hasNUL(key) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	return bool(C.swiftmmkv_store_set_float(store.ptr, cKey, C.float(value), C.swiftmmkv_expiry(expiry)))
+	return withCString(key, func(ck *C.char) bool {
+		return bool(C.swiftmmkv_store_set_float(store.ptr, ck, C.float(value), C.swiftmmkv_expiry(expiry)))
+	})
 }
 
 func StoreSetDouble(store Store, key string, value float64, expiry Expiry) bool {
-	if hasNUL(key) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	return bool(C.swiftmmkv_store_set_double(store.ptr, cKey, C.double(value), C.swiftmmkv_expiry(expiry)))
+	return withCString(key, func(ck *C.char) bool {
+		return bool(C.swiftmmkv_store_set_double(store.ptr, ck, C.double(value), C.swiftmmkv_expiry(expiry)))
+	})
 }
 
 func StoreSetString(store Store, key string, value string, expiry Expiry) bool {
-	if hasNUL(key) || hasNUL(value) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	cVal := C.CString(value)
-	defer C.free(unsafe.Pointer(cVal))
-	return bool(C.swiftmmkv_store_set_string(store.ptr, cKey, cVal, C.swiftmmkv_expiry(expiry)))
+	return withCString(key, func(ck *C.char) bool {
+		return withCString(value, func(cv *C.char) bool {
+			return bool(C.swiftmmkv_store_set_string(store.ptr, ck, cv, C.swiftmmkv_expiry(expiry)))
+		})
+	})
 }
 
 func StoreSetBytes(store Store, key string, value []byte, expiry Expiry) bool {
-	if hasNUL(key) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	var ptr unsafe.Pointer
-	if len(value) > 0 {
-		ptr = unsafe.Pointer(&value[0])
-	}
-	return bool(C.swiftmmkv_store_set_bytes(store.ptr, cKey, ptr, C.size_t(len(value)), C.swiftmmkv_expiry(expiry)))
+	return withCString(key, func(ck *C.char) bool {
+		return bool(C.swiftmmkv_store_set_bytes(store.ptr, ck, bytesPtr(value), C.size_t(len(value)), C.swiftmmkv_expiry(expiry)))
+	})
 }
 
 func StoreSetStrings(store Store, key string, values []string, expiry Expiry) bool {
-	if hasNUL(key) {
-		return false
-	}
 	packed, ok := packStrings(values)
 	if !ok {
 		return false
 	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	var ptr *C.char
-	if len(packed) > 0 {
-		ptr = (*C.char)(unsafe.Pointer(&packed[0]))
-	}
-	return bool(C.swiftmmkv_store_set_strings(store.ptr, cKey, ptr, C.size_t(len(packed)), C.swiftmmkv_expiry(expiry)))
+	return withCString(key, func(ck *C.char) bool {
+		return bool(C.swiftmmkv_store_set_strings(store.ptr, ck, (*C.char)(bytesPtr(packed)), C.size_t(len(packed)), C.swiftmmkv_expiry(expiry)))
+	})
 }
 
 // Reads
 
 func StoreGetBool(store Store, key string) (bool, bool) {
-	if hasNUL(key) {
-		return false, false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
 	var out C.bool
-	if !bool(C.swiftmmkv_store_get_bool(store.ptr, cKey, &out)) {
-		return false, false
-	}
-	return bool(out), true
+	ok := withCString(key, func(ck *C.char) bool { return bool(C.swiftmmkv_store_get_bool(store.ptr, ck, &out)) })
+	return bool(out), ok
 }
 
 func StoreGetInt32(store Store, key string) (int32, bool) {
-	if hasNUL(key) {
-		return 0, false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
 	var out C.int32_t
-	if !bool(C.swiftmmkv_store_get_int32(store.ptr, cKey, &out)) {
-		return 0, false
-	}
-	return int32(out), true
+	ok := withCString(key, func(ck *C.char) bool { return bool(C.swiftmmkv_store_get_int32(store.ptr, ck, &out)) })
+	return int32(out), ok
 }
 
 func StoreGetUint32(store Store, key string) (uint32, bool) {
-	if hasNUL(key) {
-		return 0, false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
 	var out C.uint32_t
-	if !bool(C.swiftmmkv_store_get_uint32(store.ptr, cKey, &out)) {
-		return 0, false
-	}
-	return uint32(out), true
+	ok := withCString(key, func(ck *C.char) bool { return bool(C.swiftmmkv_store_get_uint32(store.ptr, ck, &out)) })
+	return uint32(out), ok
 }
 
 func StoreGetInt64(store Store, key string) (int64, bool) {
-	if hasNUL(key) {
-		return 0, false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
 	var out C.int64_t
-	if !bool(C.swiftmmkv_store_get_int64(store.ptr, cKey, &out)) {
-		return 0, false
-	}
-	return int64(out), true
+	ok := withCString(key, func(ck *C.char) bool { return bool(C.swiftmmkv_store_get_int64(store.ptr, ck, &out)) })
+	return int64(out), ok
 }
 
 func StoreGetUint64(store Store, key string) (uint64, bool) {
-	if hasNUL(key) {
-		return 0, false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
 	var out C.uint64_t
-	if !bool(C.swiftmmkv_store_get_uint64(store.ptr, cKey, &out)) {
-		return 0, false
-	}
-	return uint64(out), true
+	ok := withCString(key, func(ck *C.char) bool { return bool(C.swiftmmkv_store_get_uint64(store.ptr, ck, &out)) })
+	return uint64(out), ok
 }
 
 func StoreGetFloat(store Store, key string) (float32, bool) {
-	if hasNUL(key) {
-		return 0, false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
 	var out C.float
-	if !bool(C.swiftmmkv_store_get_float(store.ptr, cKey, &out)) {
-		return 0, false
-	}
-	return float32(out), true
+	ok := withCString(key, func(ck *C.char) bool { return bool(C.swiftmmkv_store_get_float(store.ptr, ck, &out)) })
+	return float32(out), ok
 }
 
 func StoreGetDouble(store Store, key string) (float64, bool) {
-	if hasNUL(key) {
-		return 0, false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
 	var out C.double
-	if !bool(C.swiftmmkv_store_get_double(store.ptr, cKey, &out)) {
-		return 0, false
-	}
-	return float64(out), true
+	ok := withCString(key, func(ck *C.char) bool { return bool(C.swiftmmkv_store_get_double(store.ptr, ck, &out)) })
+	return float64(out), ok
 }
 
 func StoreValueSize(store Store, key string) (uint, bool) {
-	if hasNUL(key) {
-		return 0, false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
 	var out C.size_t
-	if !bool(C.swiftmmkv_store_value_size(store.ptr, cKey, &out)) {
-		return 0, false
-	}
-	return uint(out), true
+	ok := withCString(key, func(ck *C.char) bool { return bool(C.swiftmmkv_store_value_size(store.ptr, ck, &out)) })
+	return uint(out), ok
 }
 
 func StoreGetString(store Store, key string) (string, bool) {
-	if hasNUL(key) {
-		return "", false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-
-	buf := make([]byte, 256)
-	for {
-		var outLen C.size_t
-		if !bool(C.swiftmmkv_store_get_string(
-			store.ptr,
-			cKey,
-			(*C.char)(unsafe.Pointer(&buf[0])),
-			C.size_t(len(buf)),
-			&outLen,
-		)) {
-			return "", false
+	var result string
+	ok := withCString(key, func(ck *C.char) bool {
+		buf := make([]byte, 256)
+		for {
+			var outLen C.size_t
+			if !bool(C.swiftmmkv_store_get_string(store.ptr, ck, (*C.char)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)), &outLen)) {
+				return false
+			}
+			if n := int(outLen); n < len(buf) {
+				result = string(buf[:n])
+				return true
+			} else {
+				buf = make([]byte, n+1)
+			}
 		}
-		n := int(outLen)
-		if n < len(buf) {
-			return string(buf[:n]), true
-		}
-		buf = make([]byte, n+1)
-	}
+	})
+	return result, ok
 }
 
 func StoreGetBytes(store Store, key string) ([]byte, bool) {
-	if hasNUL(key) {
-		return nil, false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-
-	buf := make([]byte, 256)
-	for {
-		var outCount C.size_t
-		if !bool(C.swiftmmkv_store_get_bytes(
-			store.ptr,
-			cKey,
-			unsafe.Pointer(&buf[0]),
-			C.size_t(len(buf)),
-			&outCount,
-		)) {
-			return nil, false
+	var result []byte
+	ok := withCString(key, func(ck *C.char) bool {
+		buf := make([]byte, 256)
+		for {
+			var outCount C.size_t
+			if !bool(C.swiftmmkv_store_get_bytes(store.ptr, ck, unsafe.Pointer(&buf[0]), C.size_t(len(buf)), &outCount)) {
+				return false
+			}
+			if n := int(outCount); n <= len(buf) {
+				result = make([]byte, n)
+				copy(result, buf[:n])
+				return true
+			} else {
+				buf = make([]byte, n)
+			}
 		}
-		n := int(outCount)
-		if n <= len(buf) {
-			out := make([]byte, n)
-			copy(out, buf[:n])
-			return out, true
-		}
-		buf = make([]byte, n)
-	}
+	})
+	return result, ok
 }
 
 func StoreGetStrings(store Store, key string) ([]string, bool) {
-	if hasNUL(key) {
-		return nil, false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-
-	buf := make([]byte, 256)
-	for {
-		var outSize, outCount C.size_t
-		if !bool(C.swiftmmkv_store_get_strings(
-			store.ptr,
-			cKey,
-			(*C.char)(unsafe.Pointer(&buf[0])),
-			C.size_t(len(buf)),
-			&outSize,
-			&outCount,
-		)) {
-			return nil, false
-		}
-		size := int(outSize)
-		if size <= len(buf) {
-			return unpackStrings(buf[:size], int(outCount)), true
-		}
-		buf = make([]byte, size)
-	}
+	var result []string
+	ok := withCString(key, func(ck *C.char) bool {
+		var found bool
+		result, found = readPackedStrings(func(buf *C.char, cap C.size_t, outSize, outCount *C.size_t) bool {
+			return bool(C.swiftmmkv_store_get_strings(store.ptr, ck, buf, cap, outSize, outCount))
+		})
+		return found
+	})
+	return result, ok
 }
 
 // Keys
 
 func StoreContains(store Store, key string) bool {
-	if hasNUL(key) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	return bool(C.swiftmmkv_store_contains(store.ptr, cKey))
+	return withCString(key, func(ck *C.char) bool { return bool(C.swiftmmkv_store_contains(store.ptr, ck)) })
 }
 
-func StoreCount(store Store) uint {
-	return uint(C.swiftmmkv_store_count(store.ptr))
-}
+func StoreCount(store Store) uint { return uint(C.swiftmmkv_store_count(store.ptr)) }
 
 func StoreKeys(store Store) []string {
-	buf := make([]byte, 256)
-	for {
-		var outSize, outCount C.size_t
-		C.swiftmmkv_store_keys(
-			store.ptr,
-			(*C.char)(unsafe.Pointer(&buf[0])),
-			C.size_t(len(buf)),
-			&outSize,
-			&outCount,
-		)
-		size := int(outSize)
-		if size <= len(buf) {
-			return unpackStrings(buf[:size], int(outCount))
-		}
-		buf = make([]byte, size)
-	}
+	keys, _ := readPackedStrings(func(buf *C.char, cap C.size_t, outSize, outCount *C.size_t) bool {
+		C.swiftmmkv_store_keys(store.ptr, buf, cap, outSize, outCount)
+		return true
+	})
+	return keys
 }
 
 func StoreKeysUnder(store Store, prefix string, separator *string) []string {
-	if hasNUL(prefix) {
+	cSep, freeSep, ok := withOptionalCString(separator)
+	if !ok {
 		return []string{}
 	}
-	cPrefix := C.CString(prefix)
-	defer C.free(unsafe.Pointer(cPrefix))
-	var cSep *C.char
-	if separator != nil {
-		if hasNUL(*separator) {
-			return []string{}
-		}
-		cSep = C.CString(*separator)
-		defer C.free(unsafe.Pointer(cSep))
-	}
+	defer freeSep()
 
-	buf := make([]byte, 256)
-	for {
-		var outSize, outCount C.size_t
-		C.swiftmmkv_store_keys_under(
-			store.ptr,
-			cPrefix,
-			cSep,
-			(*C.char)(unsafe.Pointer(&buf[0])),
-			C.size_t(len(buf)),
-			&outSize,
-			&outCount,
-		)
-		size := int(outSize)
-		if size <= len(buf) {
-			return unpackStrings(buf[:size], int(outCount))
-		}
-		buf = make([]byte, size)
+	var keys []string
+	if !withCString(prefix, func(cp *C.char) bool {
+		keys, _ = readPackedStrings(func(buf *C.char, cap C.size_t, outSize, outCount *C.size_t) bool {
+			C.swiftmmkv_store_keys_under(store.ptr, cp, cSep, buf, cap, outSize, outCount)
+			return true
+		})
+		return true
+	}) {
+		return []string{}
 	}
+	return keys
 }
 
 // Removal & Import
 
 func StoreRemove(store Store, key string) bool {
-	if hasNUL(key) {
-		return false
-	}
-	cKey := C.CString(key)
-	defer C.free(unsafe.Pointer(cKey))
-	return bool(C.swiftmmkv_store_remove(store.ptr, cKey))
+	return withCString(key, func(ck *C.char) bool { return bool(C.swiftmmkv_store_remove(store.ptr, ck)) })
 }
 
 func StoreRemoveMany(store Store, keys []string) {
@@ -653,42 +518,29 @@ func StoreRemoveMany(store Store, keys []string) {
 		C.swiftmmkv_store_remove_many(store.ptr, nil, 0)
 		return
 	}
-	valid := keys
-	for _, k := range keys {
-		if hasNUL(k) {
-			filtered := make([]string, 0, len(keys))
-			for _, candidate := range keys {
-				if !hasNUL(candidate) {
-					filtered = append(filtered, candidate)
-				}
+	packed, ok := packStrings(keys)
+	if !ok {
+		filtered := make([]string, 0, len(keys))
+		for _, k := range keys {
+			if !hasNUL(k) {
+				filtered = append(filtered, k)
 			}
-			valid = filtered
-			break
 		}
+		packed, _ = packStrings(filtered)
 	}
-	packed, _ := packStrings(valid)
-	var ptr *C.char
-	if len(packed) > 0 {
-		ptr = (*C.char)(unsafe.Pointer(&packed[0]))
-	}
-	C.swiftmmkv_store_remove_many(store.ptr, ptr, C.size_t(len(packed)))
+	C.swiftmmkv_store_remove_many(store.ptr, (*C.char)(bytesPtr(packed)), C.size_t(len(packed)))
 }
 
 func StoreRemoveUnder(store Store, prefix string, separator *string) {
-	if hasNUL(prefix) {
+	cSep, freeSep, ok := withOptionalCString(separator)
+	if !ok {
 		return
 	}
-	cPrefix := C.CString(prefix)
-	defer C.free(unsafe.Pointer(cPrefix))
-	var cSep *C.char
-	if separator != nil {
-		if hasNUL(*separator) {
-			return
-		}
-		cSep = C.CString(*separator)
-		defer C.free(unsafe.Pointer(cSep))
-	}
-	C.swiftmmkv_store_remove_under(store.ptr, cPrefix, cSep)
+	defer freeSep()
+	withCString(prefix, func(cp *C.char) bool {
+		C.swiftmmkv_store_remove_under(store.ptr, cp, cSep)
+		return true
+	})
 }
 
 func StoreRemoveAll(store Store, keepingCapacity bool) {
@@ -713,10 +565,7 @@ func StoreWithExclusiveLock(store Store, body LockedCallback) {
 	}
 }
 
-func StoreLockExclusive(store Store) bool {
-	return bool(C.swiftmmkv_store_lock_exclusive(store.ptr))
-}
-
+func StoreLockExclusive(store Store) bool { return bool(C.swiftmmkv_store_lock_exclusive(store.ptr)) }
 func StoreUnlockExclusive(store Store) bool {
 	return bool(C.swiftmmkv_store_unlock_exclusive(store.ptr))
 }
@@ -735,19 +584,17 @@ type Subscription struct {
 	ptr *C.swiftmmkv_subscription
 }
 
-func SubscriptionCancel(subscription Subscription) {
-	C.swiftmmkv_subscription_cancel(subscription.ptr)
-}
+func SubscriptionCancel(subscription Subscription) { C.swiftmmkv_subscription_cancel(subscription.ptr) }
 
 func StoreSubscribe(store Store, onChange ChangeCallback, release ContextRelease) Subscription {
-	h := cgo.NewHandle(&changeCallbackState{fn: onChange, release: release})
+	h := cgo.NewHandle(&callbackBox[ChangeCallback]{fn: onChange, release: release})
 	return Subscription{ptr: C.swiftmmkv_go_store_subscribe(store.ptr, C.uintptr_t(h))}
 }
 
 func StoreSubscribeKey(store Store, key string, onChange ChangeCallback, release ContextRelease) Subscription {
 	cKey := C.CString(key)
 	defer C.free(unsafe.Pointer(cKey))
-	h := cgo.NewHandle(&changeCallbackState{fn: onChange, release: release})
+	h := cgo.NewHandle(&callbackBox[ChangeCallback]{fn: onChange, release: release})
 	return Subscription{ptr: C.swiftmmkv_go_store_subscribe_key(store.ptr, cKey, C.uintptr_t(h))}
 }
 
@@ -759,7 +606,7 @@ func StoreSubscribeUnder(store Store, prefix string, separator *string, onChange
 		cSep = C.CString(*separator)
 		defer C.free(unsafe.Pointer(cSep))
 	}
-	h := cgo.NewHandle(&changeCallbackState{fn: onChange, release: release})
+	h := cgo.NewHandle(&callbackBox[ChangeCallback]{fn: onChange, release: release})
 	return Subscription{ptr: C.swiftmmkv_go_store_subscribe_under(store.ptr, cPrefix, cSep, C.uintptr_t(h))}
 }
 
@@ -767,189 +614,140 @@ func StoreCheckForExternalChanges(store Store) {
 	C.swiftmmkv_store_check_for_external_changes(store.ptr)
 }
 
-// Suspension
+// Suspension & Closing
 
-func StoreIsSuspended(store Store) bool {
-	return bool(C.swiftmmkv_store_is_suspended(store.ptr))
-}
-
-func StoreSuspend(store Store) {
-	C.swiftmmkv_store_suspend(store.ptr)
-}
-
-func StoreResume(store Store) {
-	C.swiftmmkv_store_resume(store.ptr)
-}
-
-// Closing
-
-func StoreIsClosed(store Store) bool {
-	return bool(C.swiftmmkv_store_is_closed(store.ptr))
-}
-
-func StoreClose(store Store) {
-	C.swiftmmkv_store_close(store.ptr)
-}
+func StoreIsSuspended(store Store) bool { return bool(C.swiftmmkv_store_is_suspended(store.ptr)) }
+func StoreSuspend(store Store)          { C.swiftmmkv_store_suspend(store.ptr) }
+func StoreResume(store Store)           { C.swiftmmkv_store_resume(store.ptr) }
+func StoreIsClosed(store Store) bool    { return bool(C.swiftmmkv_store_is_closed(store.ptr)) }
+func StoreClose(store Store)            { C.swiftmmkv_store_close(store.ptr) }
 
 // Maintenance
 
-func StoreByteSize(store Store) uint {
-	return uint(C.swiftmmkv_store_byte_size(store.ptr))
-}
-
-func StoreUsedByteSize(store Store) uint {
-	return uint(C.swiftmmkv_store_used_byte_size(store.ptr))
-}
-
-func StoreTrim(store Store) {
-	C.swiftmmkv_store_trim(store.ptr)
-}
-
-func StoreReleaseMemory(store Store) {
-	C.swiftmmkv_store_release_memory(store.ptr)
-}
-
-func StoreSync(store Store) {
-	C.swiftmmkv_store_sync(store.ptr)
-}
-
+func StoreByteSize(store Store) uint     { return uint(C.swiftmmkv_store_byte_size(store.ptr)) }
+func StoreUsedByteSize(store Store) uint { return uint(C.swiftmmkv_store_used_byte_size(store.ptr)) }
+func StoreTrim(store Store)              { C.swiftmmkv_store_trim(store.ptr) }
+func StoreReleaseMemory(store Store)     { C.swiftmmkv_store_release_memory(store.ptr) }
+func StoreSync(store Store)              { C.swiftmmkv_store_sync(store.ptr) }
 func StoreIsExpiryEnabled(store Store) bool {
 	return bool(C.swiftmmkv_store_is_expiry_enabled(store.ptr))
 }
-
 func StoreDisableExpiry(store Store) Status {
 	return Status(C.swiftmmkv_store_disable_expiry(store.ptr))
 }
 
 func StoreRekey(store Store, encryption Encryption, key []byte) Status {
-	var ptr unsafe.Pointer
-	if len(key) > 0 {
-		ptr = unsafe.Pointer(&key[0])
-	}
-	return Status(C.swiftmmkv_store_rekey(store.ptr, C.swiftmmkv_encryption(encryption), ptr, C.size_t(len(key))))
+	return Status(C.swiftmmkv_store_rekey(store.ptr, C.swiftmmkv_encryption(encryption), bytesPtr(key), C.size_t(len(key))))
 }
 
 func StoreBackUp(store Store, backup string) Status {
-	if hasNUL(backup) {
-		return StatusInvalidArgument
-	}
-	cBackup := C.CString(backup)
-	defer C.free(unsafe.Pointer(cBackup))
-	return Status(C.swiftmmkv_store_back_up(store.ptr, cBackup))
+	status := StatusInvalidArgument
+	withCString(backup, func(cb *C.char) bool {
+		status = Status(C.swiftmmkv_store_back_up(store.ptr, cb))
+		return true
+	})
+	return status
 }
 
 func StoreRestore(store Store, backup string) (bool, Status) {
-	if hasNUL(backup) {
-		return false, StatusInvalidArgument
-	}
-	cBackup := C.CString(backup)
-	defer C.free(unsafe.Pointer(cBackup))
 	var outRestored C.bool
-	status := Status(C.swiftmmkv_store_restore(store.ptr, cBackup, &outRestored))
+	status := StatusInvalidArgument
+	withCString(backup, func(cb *C.char) bool {
+		status = Status(C.swiftmmkv_store_restore(store.ptr, cb, &outRestored))
+		return true
+	})
 	return bool(outRestored), status
 }
 
 // Directories
 
 func DirectoryContainsStore(directory, id string) bool {
-	if hasNUL(directory) || hasNUL(id) {
-		return false
-	}
-	cDir := C.CString(directory)
-	defer C.free(unsafe.Pointer(cDir))
-	cID := C.CString(id)
-	defer C.free(unsafe.Pointer(cID))
-	return bool(C.swiftmmkv_directory_contains_store(cDir, cID))
+	return withCString(directory, func(cd *C.char) bool {
+		return withCString(id, func(cid *C.char) bool {
+			return bool(C.swiftmmkv_directory_contains_store(cd, cid))
+		})
+	})
 }
 
 func DirectoryIsStoreValid(directory, id string) bool {
-	if hasNUL(directory) || hasNUL(id) {
-		return false
-	}
-	cDir := C.CString(directory)
-	defer C.free(unsafe.Pointer(cDir))
-	cID := C.CString(id)
-	defer C.free(unsafe.Pointer(cID))
-	return bool(C.swiftmmkv_directory_is_store_valid(cDir, cID))
+	return withCString(directory, func(cd *C.char) bool {
+		return withCString(id, func(cid *C.char) bool {
+			return bool(C.swiftmmkv_directory_is_store_valid(cd, cid))
+		})
+	})
 }
 
 func DirectoryRemoveStore(directory, id string) (bool, Status) {
-	if hasNUL(directory) || hasNUL(id) {
-		return false, StatusInvalidArgument
-	}
-	cDir := C.CString(directory)
-	defer C.free(unsafe.Pointer(cDir))
-	cID := C.CString(id)
-	defer C.free(unsafe.Pointer(cID))
 	var outRemoved C.bool
-	status := Status(C.swiftmmkv_directory_remove_store(cDir, cID, &outRemoved))
+	status := StatusInvalidArgument
+	withCString(directory, func(cd *C.char) bool {
+		return withCString(id, func(cid *C.char) bool {
+			status = Status(C.swiftmmkv_directory_remove_store(cd, cid, &outRemoved))
+			return true
+		})
+	})
 	return bool(outRemoved), status
 }
 
 func DirectoryRemoveAllStores(directory string) (uint, Status) {
-	if hasNUL(directory) {
-		return 0, StatusInvalidArgument
-	}
-	cDir := C.CString(directory)
-	defer C.free(unsafe.Pointer(cDir))
 	var outCount C.size_t
-	status := Status(C.swiftmmkv_directory_remove_all_stores(cDir, &outCount))
+	status := StatusInvalidArgument
+	withCString(directory, func(cd *C.char) bool {
+		status = Status(C.swiftmmkv_directory_remove_all_stores(cd, &outCount))
+		return true
+	})
 	return uint(outCount), status
 }
 
 func DirectoryBackUpStore(directory, id, backup string) (bool, Status) {
-	if hasNUL(directory) || hasNUL(id) || hasNUL(backup) {
-		return false, StatusInvalidArgument
-	}
-	cDir := C.CString(directory)
-	defer C.free(unsafe.Pointer(cDir))
-	cID := C.CString(id)
-	defer C.free(unsafe.Pointer(cID))
-	cBackup := C.CString(backup)
-	defer C.free(unsafe.Pointer(cBackup))
 	var outBackedUp C.bool
-	status := Status(C.swiftmmkv_directory_back_up_store(cDir, cID, cBackup, &outBackedUp))
+	status := StatusInvalidArgument
+	withCString(directory, func(cd *C.char) bool {
+		return withCString(id, func(cid *C.char) bool {
+			return withCString(backup, func(cb *C.char) bool {
+				status = Status(C.swiftmmkv_directory_back_up_store(cd, cid, cb, &outBackedUp))
+				return true
+			})
+		})
+	})
 	return bool(outBackedUp), status
 }
 
 func DirectoryBackUpAllStores(directory, backup string) (uint, Status) {
-	if hasNUL(directory) || hasNUL(backup) {
-		return 0, StatusInvalidArgument
-	}
-	cDir := C.CString(directory)
-	defer C.free(unsafe.Pointer(cDir))
-	cBackup := C.CString(backup)
-	defer C.free(unsafe.Pointer(cBackup))
 	var outCount C.size_t
-	status := Status(C.swiftmmkv_directory_back_up_all_stores(cDir, cBackup, &outCount))
+	status := StatusInvalidArgument
+	withCString(directory, func(cd *C.char) bool {
+		return withCString(backup, func(cb *C.char) bool {
+			status = Status(C.swiftmmkv_directory_back_up_all_stores(cd, cb, &outCount))
+			return true
+		})
+	})
 	return uint(outCount), status
 }
 
 func DirectoryRestoreStore(directory, id, backup string) (bool, Status) {
-	if hasNUL(directory) || hasNUL(id) || hasNUL(backup) {
-		return false, StatusInvalidArgument
-	}
-	cDir := C.CString(directory)
-	defer C.free(unsafe.Pointer(cDir))
-	cID := C.CString(id)
-	defer C.free(unsafe.Pointer(cID))
-	cBackup := C.CString(backup)
-	defer C.free(unsafe.Pointer(cBackup))
 	var outRestored C.bool
-	status := Status(C.swiftmmkv_directory_restore_store(cDir, cID, cBackup, &outRestored))
+	status := StatusInvalidArgument
+	withCString(directory, func(cd *C.char) bool {
+		return withCString(id, func(cid *C.char) bool {
+			return withCString(backup, func(cb *C.char) bool {
+				status = Status(C.swiftmmkv_directory_restore_store(cd, cid, cb, &outRestored))
+				return true
+			})
+		})
+	})
 	return bool(outRestored), status
 }
 
 func DirectoryRestoreAllStores(directory, backup string) (uint, Status) {
-	if hasNUL(directory) || hasNUL(backup) {
-		return 0, StatusInvalidArgument
-	}
-	cDir := C.CString(directory)
-	defer C.free(unsafe.Pointer(cDir))
-	cBackup := C.CString(backup)
-	defer C.free(unsafe.Pointer(cBackup))
 	var outCount C.size_t
-	status := Status(C.swiftmmkv_directory_restore_all_stores(cDir, cBackup, &outCount))
+	status := StatusInvalidArgument
+	withCString(directory, func(cd *C.char) bool {
+		return withCString(backup, func(cb *C.char) bool {
+			status = Status(C.swiftmmkv_directory_restore_all_stores(cd, cb, &outCount))
+			return true
+		})
+	})
 	return uint(outCount), status
 }
 
@@ -966,10 +764,7 @@ const (
 
 type LogCallback func(level LogLevel, text, file, function string, line int32)
 
-func LogMinimumLevel() LogLevel {
-	return LogLevel(C.swiftmmkv_log_minimum_level())
-}
-
+func LogMinimumLevel() LogLevel { return LogLevel(C.swiftmmkv_log_minimum_level()) }
 func LogSetMinimumLevel(level LogLevel) {
 	C.swiftmmkv_log_set_minimum_level(C.swiftmmkv_log_level(level))
 }
@@ -979,7 +774,7 @@ func LogSetHandler(handler LogCallback, release ContextRelease) {
 		C.swiftmmkv_go_log_clear_handler()
 		return
 	}
-	h := cgo.NewHandle(&logCallbackState{fn: handler, release: release})
+	h := cgo.NewHandle(&callbackBox[LogCallback]{fn: handler, release: release})
 	C.swiftmmkv_go_log_set_handler(C.uintptr_t(h))
 }
 
@@ -995,12 +790,10 @@ const (
 type IntegrityFailureCallback func(id string, kind IntegrityFailureKind)
 
 func SubscribeToIntegrityFailures(onFailure IntegrityFailureCallback, release ContextRelease) Subscription {
-	h := cgo.NewHandle(&integrityCallbackState{fn: onFailure, release: release})
+	h := cgo.NewHandle(&callbackBox[IntegrityFailureCallback]{fn: onFailure, release: release})
 	return Subscription{ptr: C.swiftmmkv_go_subscribe_to_integrity_failures(C.uintptr_t(h))}
 }
 
 // OS Thread ID helper for exclusive lock tracking
 
-func CurrentOSThreadID() uint64 {
-	return uint64(C.swiftmmkv_go_current_thread_id())
-}
+func CurrentOSThreadID() uint64 { return uint64(C.swiftmmkv_go_current_thread_id()) }

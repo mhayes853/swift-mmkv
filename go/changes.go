@@ -34,9 +34,7 @@ type ChangeBatch struct {
 }
 
 // Contains reports whether key is in b.Keys.
-func (b ChangeBatch) Contains(key string) bool {
-	return slices.Contains(b.Keys, key)
-}
+func (b ChangeBatch) Contains(key string) bool { return slices.Contains(b.Keys, key) }
 
 // Store returns the Store that emitted this batch.
 func (b ChangeBatch) Store() *Store { return b.store }
@@ -127,14 +125,9 @@ func (s *Store) Subscribe(fn func(ChangeBatch)) CancelFunc {
 	if fn == nil {
 		return func() {}
 	}
-	return makeSubscription(
-		s,
-		func(cb raw.ChangeCallback, rel raw.ContextRelease) raw.Subscription {
-			return raw.StoreSubscribe(s.handle, cb, rel)
-		},
-		fn,
-		nil,
-	)
+	return makeSubscription(s, func(cb raw.ChangeCallback, rel raw.ContextRelease) raw.Subscription {
+		return raw.StoreSubscribe(s.handle, cb, rel)
+	}, fn, nil)
 }
 
 // SubscribeKey calls fn once for each operation that may have changed key (a
@@ -143,14 +136,9 @@ func (s *Store) SubscribeKey(key string, fn func(ChangeBatch)) CancelFunc {
 	if fn == nil {
 		return func() {}
 	}
-	return makeSubscription(
-		s,
-		func(cb raw.ChangeCallback, rel raw.ContextRelease) raw.Subscription {
-			return raw.StoreSubscribeKey(s.handle, key, cb, rel)
-		},
-		fn,
-		nil,
-	)
+	return makeSubscription(s, func(cb raw.ChangeCallback, rel raw.ContextRelease) raw.Subscription {
+		return raw.StoreSubscribeKey(s.handle, key, cb, rel)
+	}, fn, nil)
 }
 
 // SubscribeUnder calls fn once for each operation that may have changed prefix
@@ -160,50 +148,32 @@ func (s *Store) SubscribeUnder(prefix string, fn func(ChangeBatch), opts ...Pref
 		return func() {}
 	}
 	sep := resolvePrefixOptions(opts)
-	return makeSubscription(
-		s,
-		func(cb raw.ChangeCallback, rel raw.ContextRelease) raw.Subscription {
-			return raw.StoreSubscribeUnder(s.handle, prefix, sep, cb, rel)
-		},
-		fn,
-		nil,
-	)
+	return makeSubscription(s, func(cb raw.ChangeCallback, rel raw.ContextRelease) raw.Subscription {
+		return raw.StoreSubscribeUnder(s.handle, prefix, sep, cb, rel)
+	}, fn, nil)
+}
+
+func observeKey(s *Store, key string, notify func()) CancelFunc {
+	notify()
+	return s.SubscribeKey(key, func(ChangeBatch) { notify() })
 }
 
 // Observe calls fn immediately with the current value of key (typed as T) and
 // again after each operation that may have changed it.
 func Observe[T Value](s *Store, key string, fn func(value T, ok bool)) CancelFunc {
-	return observeValue(s, key, func() (T, bool) { return Get[T](s, key) }, fn)
+	if fn == nil {
+		return func() {}
+	}
+	return observeKey(s, key, func() { fn(Get[T](s, key)) })
 }
 
 // ObserveConverted calls fn immediately with the current decoded value of key
 // and again after each operation that may have changed it.
 func ObserveConverted[T any](s *Store, key string, c Converter[T], fn func(value T, ok bool, err error)) CancelFunc {
-	return observeConverted(s, key, func() (T, bool, error) { return GetConverted(s, key, c) }, fn)
-}
-
-func observeValue[T any](s *Store, key string, read func() (T, bool), fn func(T, bool)) CancelFunc {
 	if fn == nil {
 		return func() {}
 	}
-	v, ok := read()
-	fn(v, ok)
-	return s.SubscribeKey(key, func(ChangeBatch) {
-		v, ok := read()
-		fn(v, ok)
-	})
-}
-
-func observeConverted[T any](s *Store, key string, read func() (T, bool, error), fn func(T, bool, error)) CancelFunc {
-	if fn == nil {
-		return func() {}
-	}
-	v, ok, err := read()
-	fn(v, ok, err)
-	return s.SubscribeKey(key, func(ChangeBatch) {
-		v, ok, err := read()
-		fn(v, ok, err)
-	})
+	return observeKey(s, key, func() { fn(GetConverted(s, key, c)) })
 }
 
 // Changes yields one ChangeBatch for each operation that changes the store.
@@ -273,9 +243,7 @@ func (s *Store) changesSeq(
 						pendingKeys = append(pendingKeys, k)
 					}
 				}
-				if b.IsExternal {
-					pendingExternal = true
-				}
+				pendingExternal = pendingExternal || b.IsExternal
 				hasPending = true
 			}
 			mu.Unlock()
@@ -299,14 +267,11 @@ func (s *Store) changesSeq(
 		for {
 			mu.Lock()
 			if hasPending {
-				batch := ChangeBatch{
-					Keys:       pendingKeys,
-					IsExternal: pendingExternal,
-					store:      s,
+				keys := pendingKeys
+				if keys == nil {
+					keys = []string{}
 				}
-				if batch.Keys == nil {
-					batch.Keys = []string{}
-				}
+				batch := ChangeBatch{Keys: keys, IsExternal: pendingExternal, store: s}
 				pendingKeys = nil
 				pendingKeySet = map[string]struct{}{}
 				pendingExternal = false
@@ -337,28 +302,25 @@ func (s *Store) changesSeq(
 // value as key changes. A slow consumer skips to the newest value. Iteration
 // ends when ctx is cancelled, the caller breaks out of the loop, or s is closed.
 func Values[T Value](ctx context.Context, s *Store, key string) iter.Seq2[T, bool] {
-	return valuesSeq(ctx, s, key, func() (T, bool) { return Get[T](s, key) })
+	return valuesSeq2(ctx, s, key, func() (T, bool) { return Get[T](s, key) })
 }
 
 // ValuesConverted yields the current decoded value of key and then each
 // subsequent value as key changes. Missing values are yielded as (nil, nil),
 // and decode errors as (nil, err).
 func ValuesConverted[T any](ctx context.Context, s *Store, key string, c Converter[T]) iter.Seq2[*T, error] {
-	return valuesConvertedSeq(ctx, s, key, func() (*T, error) {
+	return valuesSeq2(ctx, s, key, func() (*T, error) {
 		v, ok, err := GetConverted(s, key, c)
-		if err != nil {
+		if err != nil || !ok {
 			return nil, err
-		}
-		if !ok {
-			return nil, nil
 		}
 		return &v, nil
 	})
 }
 
-func valuesSeq[T any](ctx context.Context, s *Store, key string, read func() (T, bool)) iter.Seq2[T, bool] {
+func valuesSeq2[A, B any](ctx context.Context, s *Store, key string, read func() (A, B)) iter.Seq2[A, B] {
 	if s.Closed() || ctx.Err() != nil {
-		return func(func(T, bool) bool) {}
+		return func(func(A, B) bool) {}
 	}
 
 	var (
@@ -397,7 +359,7 @@ func valuesSeq[T any](ctx context.Context, s *Store, key string, read func() (T,
 
 	stopAfter := context.AfterFunc(ctx, cancel)
 
-	return func(yield func(T, bool) bool) {
+	return func(yield func(A, B) bool) {
 		defer func() {
 			stopAfter()
 			cancel()
@@ -414,86 +376,8 @@ func valuesSeq[T any](ctx context.Context, s *Store, key string, read func() (T,
 					return
 				}
 				if !s.Suspended() {
-					v, ok := read()
-					if !yield(v, ok) {
-						return
-					}
-				}
-				continue
-			}
-
-			if isDone || s.Closed() {
-				return
-			}
-			select {
-			case <-wake:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}
-}
-
-func valuesConvertedSeq[T any](ctx context.Context, s *Store, key string, read func() (*T, error)) iter.Seq2[*T, error] {
-	if s.Closed() || ctx.Err() != nil {
-		return func(func(*T, error) bool) {}
-	}
-
-	var (
-		mu    sync.Mutex
-		dirty = true
-		done  bool
-		wake  = make(chan struct{}, 1)
-	)
-	signal := func() {
-		select {
-		case wake <- struct{}{}:
-		default:
-		}
-	}
-
-	cancel := makeSubscription(
-		s,
-		func(cb raw.ChangeCallback, rel raw.ContextRelease) raw.Subscription {
-			return raw.StoreSubscribeKey(s.handle, key, cb, rel)
-		},
-		func(ChangeBatch) {
-			mu.Lock()
-			if !done {
-				dirty = true
-			}
-			mu.Unlock()
-			signal()
-		},
-		func() {
-			mu.Lock()
-			done = true
-			mu.Unlock()
-			signal()
-		},
-	)
-
-	stopAfter := context.AfterFunc(ctx, cancel)
-
-	return func(yield func(*T, error) bool) {
-		defer func() {
-			stopAfter()
-			cancel()
-		}()
-		for {
-			mu.Lock()
-			shouldRead := dirty
-			dirty = false
-			isDone := done
-			mu.Unlock()
-
-			if shouldRead {
-				if s.Closed() {
-					return
-				}
-				if !s.Suspended() {
-					v, err := read()
-					if !yield(v, err) {
+					a, b := read()
+					if !yield(a, b) {
 						return
 					}
 				}

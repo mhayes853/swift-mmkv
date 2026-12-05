@@ -36,52 +36,35 @@ const (
 	StatusStoreIsClosed                Status = Status(raw.StatusStoreIsClosed)
 )
 
+var statusNames = [...]string{
+	StatusOK:                           "OK",
+	StatusOpenFailed:                   "OpenFailed",
+	StatusInvalidEncryptionKey:         "InvalidEncryptionKey",
+	StatusRekeyFailed:                  "RekeyFailed",
+	StatusStoreIsOpen:                  "StoreIsOpen",
+	StatusStoresAreOpen:                "StoresAreOpen",
+	StatusDirectoryUnreadable:          "DirectoryUnreadable",
+	StatusStoreIsSuspended:             "StoreIsSuspended",
+	StatusInvalidArgument:              "InvalidArgument",
+	StatusBackupFailed:                 "BackupFailed",
+	StatusRestoreFailed:                "RestoreFailed",
+	StatusStoresNotBackedUp:            "StoresNotBackedUp",
+	StatusStoresNotRestored:            "StoresNotRestored",
+	StatusBackupInvalid:                "BackupInvalid",
+	StatusBackupIsStoreDirectory:       "BackupIsStoreDirectory",
+	StatusWriteFailed:                  "WriteFailed",
+	StatusAppGroupContainerUnavailable: "AppGroupContainerUnavailable",
+	StatusDisableExpiryFailed:          "DisableExpiryFailed",
+	StatusUnknownError:                 "UnknownError",
+	StatusStoreIsClosed:                "StoreIsClosed",
+}
+
 // String returns the human-readable name of the status.
 func (s Status) String() string {
-	switch s {
-	case StatusOK:
-		return "OK"
-	case StatusOpenFailed:
-		return "OpenFailed"
-	case StatusInvalidEncryptionKey:
-		return "InvalidEncryptionKey"
-	case StatusRekeyFailed:
-		return "RekeyFailed"
-	case StatusStoreIsOpen:
-		return "StoreIsOpen"
-	case StatusStoresAreOpen:
-		return "StoresAreOpen"
-	case StatusDirectoryUnreadable:
-		return "DirectoryUnreadable"
-	case StatusStoreIsSuspended:
-		return "StoreIsSuspended"
-	case StatusInvalidArgument:
-		return "InvalidArgument"
-	case StatusBackupFailed:
-		return "BackupFailed"
-	case StatusRestoreFailed:
-		return "RestoreFailed"
-	case StatusStoresNotBackedUp:
-		return "StoresNotBackedUp"
-	case StatusStoresNotRestored:
-		return "StoresNotRestored"
-	case StatusBackupInvalid:
-		return "BackupInvalid"
-	case StatusBackupIsStoreDirectory:
-		return "BackupIsStoreDirectory"
-	case StatusWriteFailed:
-		return "WriteFailed"
-	case StatusAppGroupContainerUnavailable:
-		return "AppGroupContainerUnavailable"
-	case StatusDisableExpiryFailed:
-		return "DisableExpiryFailed"
-	case StatusUnknownError:
-		return "UnknownError"
-	case StatusStoreIsClosed:
-		return "StoreIsClosed"
-	default:
-		return fmt.Sprintf("Status(%d)", int32(s))
+	if s >= 0 && int(s) < len(statusNames) {
+		return statusNames[s]
 	}
+	return fmt.Sprintf("Status(%d)", int32(s))
 }
 
 // Error returns the library's English description of the status.
@@ -90,32 +73,10 @@ func (s Status) Error() string {
 }
 
 func knownStatus(code raw.Status) Status {
-	s := Status(code)
-	switch s {
-	case StatusOK,
-		StatusOpenFailed,
-		StatusInvalidEncryptionKey,
-		StatusRekeyFailed,
-		StatusStoreIsOpen,
-		StatusStoresAreOpen,
-		StatusDirectoryUnreadable,
-		StatusStoreIsSuspended,
-		StatusInvalidArgument,
-		StatusBackupFailed,
-		StatusRestoreFailed,
-		StatusStoresNotBackedUp,
-		StatusStoresNotRestored,
-		StatusBackupInvalid,
-		StatusBackupIsStoreDirectory,
-		StatusWriteFailed,
-		StatusAppGroupContainerUnavailable,
-		StatusDisableExpiryFailed,
-		StatusUnknownError,
-		StatusStoreIsClosed:
-		return s
-	default:
-		return StatusUnknownError
+	if code >= 0 && int(code) < len(statusNames) {
+		return Status(code)
 	}
+	return StatusUnknownError
 }
 
 // Error is returned for any status other than StatusOK reported by the MMKV library.
