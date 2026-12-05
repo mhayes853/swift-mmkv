@@ -1,19 +1,22 @@
-import CSwiftMMKVCore
-
 /// The listeners and pending notifications of one underlying MMKV instance.
 ///
-/// The core hands back the same instance for every open of a root directory and identifier, so
-/// this is shared by every ``MMKVStore`` over that instance.
+/// An engine hands back the same instance for every open of a directory and identifier, so this
+/// is shared by every ``MMKVStore`` over that instance.
 final class MMKVStoreState: Sendable {
-  /// Called with what one operation changed. Changes that are held back while the store is
-  /// locked arrive together, once it is unlocked.
-  typealias Listener = @Sendable (StoreChanges) -> Void
+  /// Called with one batch of changes. Changes that are held back while the store is locked
+  /// arrive once it is unlocked.
+  typealias Listener = @Sendable (MMKVStore.ChangeBatch.Kind) -> Void
 
   private struct Registrations: Sendable {
     var nextIdentifier: UInt64 = 0
-    var listeners = [UInt64: Listener]()
-    var hasPendingExternalChange = false
-    var pendingKeys = [String]()
+    var listeners = [UInt64: Listener]() {
+      didSet { self.listenerList = Array(self.listeners.values) }
+    }
+    /// The listeners, kept as an array so that telling them copies nothing.
+    private(set) var listenerList = [Listener]()
+    /// The changes held back while the store is locked, and the external changes the engine
+    /// noticed during an operation that has not yet delivered them.
+    var pending = ChangeQueue()
     var deferralDepth = 0
   }
 
@@ -50,60 +53,63 @@ final class MMKVStoreState: Sendable {
   /// Tells listeners that an operation changed `key`, or holds that back while changes are
   /// being deferred. A key that is changed more than once in that time is reported once.
   func notify(key: String) {
-    self.notify(StoreChanges(keys: [key], isExternal: false))
+    self.notify(.localKeys([key]))
   }
 
   /// Tells listeners that one operation changed `keys`, together, or holds that back while
   /// changes are being deferred.
   func notify(keys: [String]) {
+    guard !keys.isEmpty else { return }
     var seen = Set<String>()
-    self.notify(StoreChanges(keys: keys.filter { seen.insert($0).inserted }, isExternal: false))
+    self.notify(.localKeys(keys.filter { seen.insert($0).inserted }))
   }
 
-  /// Tells listeners that the store was changed from outside this package, or holds that back
+  /// Tells listeners that any key may read differently, for `reason`, or holds that back
   /// while changes are being deferred.
-  func notifyExternalChange() {
-    self.notify(StoreChanges(keys: [], isExternal: true))
+  func notifyWholeStore(_ reason: MMKVStore.ChangeBatch.WholeStoreReason) {
+    self.notify(.wholeStore(reason))
   }
 
-  private func notify(_ changes: StoreChanges) {
-    guard !changes.isEmpty else { return }
-    let listeners: [Listener]? = self.registrations.withLock { registrations in
-      guard registrations.deferralDepth > 0 else { return Array(registrations.listeners.values) }
-      for key in changes.keys where !registrations.pendingKeys.contains(key) {
-        registrations.pendingKeys.append(key)
+  /// Tells listeners about what was held back, if nothing is being deferred, and then about
+  /// `kind`. While changes are being deferred, `kind` is held back with the rest.
+  private func notify(_ kind: MMKVStore.ChangeBatch.Kind) {
+    let delivery: Delivery = self.registrations.withLock { registrations in
+      guard registrations.deferralDepth == 0 else {
+        registrations.pending.add(kind)
+        return .nothing
       }
-      if changes.isExternal {
-        registrations.hasPendingExternalChange = true
+      guard !registrations.listeners.isEmpty else {
+        registrations.pending = ChangeQueue()
+        return .nothing
       }
-      return nil
+      return .batches(registrations.pending.removeAll(), then: kind, registrations.listenerList)
     }
-    guard let listeners else { return }
-    for listener in listeners {
-      listener(changes)
-    }
+    delivery.deliver()
   }
 
-  /// Tells listeners that the store changed, for the last time, and forgets them along with
+  /// Tells listeners that the store is closed, for the last time, and forgets them along with
   /// anything that was being held back for them. Called once the store is closed.
   func finishListeners() {
     let listeners = self.registrations.withLock { registrations in
       defer {
         registrations.listeners = [:]
-        registrations.pendingKeys = []
-        registrations.hasPendingExternalChange = false
+        registrations.pending = ChangeQueue()
       }
-      return Array(registrations.listeners.values)
+      return registrations.listenerList
     }
     for listener in listeners {
-      listener(StoreChanges(keys: [], isExternal: true))
+      listener(.wholeStore(.closed))
     }
   }
 
-  /// Records that the core saw the store's file change underneath it. Called with the core's
-  /// locks held, so listeners are told later, by ``deliverPendingChanges()``.
-  private func markExternalChange() {
-    self.registrations.withLock { $0.hasPendingExternalChange = true }
+  /// Records that the engine saw another process change the store's file, as `change`: the
+  /// keys if it could tell which, and otherwise a change to any key. Called with the engine's
+  /// locks held, so listeners are told later, by ``deliverChanges(afterWritingTo:)``.
+  private func markExternalChange(_ change: MMKVStore.ChangeBatch.Kind) {
+    self.registrations.withLock { registrations in
+      guard !registrations.listeners.isEmpty else { return }
+      registrations.pending.add(change)
+    }
   }
 
   /// Holds changes back until a matching ``endDeferringChanges()``.
@@ -115,24 +121,51 @@ final class MMKVStoreState: Sendable {
     self.registrations.withLock { $0.deferralDepth -= 1 }
   }
 
-  /// Tells listeners about the changes that were held back, and about an external change the
-  /// core noticed during an earlier operation, unless changes are being deferred.
-  func deliverPendingChanges() {
-    let pending: (changes: StoreChanges, listeners: [Listener])? =
-      self.registrations.withLock { registrations in
-        guard registrations.deferralDepth == 0 else { return nil }
-        let changes = StoreChanges(
-          keys: registrations.pendingKeys,
-          isExternal: registrations.hasPendingExternalChange
-        )
-        guard !changes.isEmpty else { return nil }
-        registrations.pendingKeys = []
-        registrations.hasPendingExternalChange = false
-        return (changes, Array(registrations.listeners.values))
+  /// Tells listeners about the changes that were held back and about the external changes the
+  /// engine noticed during an earlier operation, and then about a write to `key` if one was
+  /// made. While changes are being deferred, the write is held back with the rest.
+  ///
+  /// When nothing was held back, which is what nearly every write finds, the registrations are
+  /// locked only once, and nothing is allocated unless there are listeners to tell.
+  func deliverChanges(afterWritingTo key: String? = nil) {
+    let delivery: Delivery = self.registrations.withLock { registrations in
+      guard registrations.deferralDepth == 0 else {
+        if let key {
+          registrations.pending.add(.localKeys([key]))
+        }
+        return .nothing
       }
-    guard let pending else { return }
-    for listener in pending.listeners {
-      listener(pending.changes)
+      guard !registrations.pending.isEmpty else {
+        guard let key, !registrations.listeners.isEmpty else { return .nothing }
+        return .batches([], then: .localKeys([key]), registrations.listenerList)
+      }
+      return .batches(registrations.pending.removeAll(), then: nil, registrations.listenerList)
+    }
+    delivery.deliver()
+    // After what was held back, the write is an operation of its own, and the listeners may
+    // have changed while they were told about the rest.
+    if case .batches(_, then: nil, _) = delivery, let key {
+      self.notify(key: key)
+    }
+  }
+
+  /// What to tell listeners, found with the registrations locked and told once they are not.
+  private enum Delivery {
+    case nothing
+    /// `kinds` and then `last`, each to every one of `listeners`.
+    case batches([MMKVStore.ChangeBatch.Kind], then: MMKVStore.ChangeBatch.Kind?, [Listener])
+
+    func deliver() {
+      guard case .batches(let kinds, let last, let listeners) = self else { return }
+      for kind in kinds {
+        for listener in listeners {
+          listener(kind)
+        }
+      }
+      guard let last else { return }
+      for listener in listeners {
+        listener(last)
+      }
     }
   }
 }
@@ -140,65 +173,50 @@ final class MMKVStoreState: Sendable {
 extension MMKVStoreState {
   private static let all = Lock([UInt: MMKVStoreState]())
 
-  /// Returns the state shared by every store over `handle`.
+  /// Returns the state shared by every store over the engine instance `instance`.
   ///
   /// The first open of an instance decides its mode, as it does in the core.
   static func shared(
-    for handle: OpaquePointer,
+    for instance: UInt,
     id: MMKVStore.ID,
     isMultiProcess: Bool
   ) -> MMKVStoreState {
-    Self.installContentChangedCallback
-    return Self.all.withLock { states in
-      let key = UInt(bitPattern: handle)
-      if let state = states[key] {
+    Self.all.withLock { states in
+      if let state = states[instance] {
         return state
       }
       let state = MMKVStoreState(id: id, isMultiProcess: isMultiProcess)
-      states[key] = state
+      states[instance] = state
       return state
     }
   }
 
-  /// Forgets the state of the instance whose pointer has these bits, which is about to be freed.
-  /// A later instance may be given the same pointer.
-  static func remove(forHandle handle: UInt) {
-    Self.all.withLock { _ = $0.removeValue(forKey: handle) }
+  /// Forgets the state of the engine instance `instance`, which is about to be closed. A later
+  /// instance may be given the same address.
+  static func remove(for instance: UInt) {
+    Self.all.withLock { _ = $0.removeValue(forKey: instance) }
   }
 
-  /// The state of the instance whose pointer has these bits, if a store has been made over it.
-  static func existing(forHandle handle: UInt) -> MMKVStoreState? {
-    Self.all.withLock { $0[handle] }
+  /// The state of the engine instance `instance`, if a store has been made over it.
+  static func existing(for instance: UInt) -> MMKVStoreState? {
+    Self.all.withLock { $0[instance] }
   }
 
-  // The core reports a change by store identifier alone, so every state with that identifier is
-  // marked. Stores with the same identifier in different directories are over-notified, which
-  // only costs a spurious external change.
-  private static let installContentChangedCallback: Void = {
-    mmkv_set_content_changed_callback { id in
-      let id = String(
-        decoding: UnsafeRawBufferPointer(start: id.bytes, count: id.count),
-        as: UTF8.self
-      )
-      let states = MMKVStoreState.all.withLock { states in
-        states.values.filter { $0.id.rawValue == id }
-      }
-      for state in states {
-        state.markExternalChange()
-      }
+  /// Records an external change to the engine instance `instance`.
+  static func markExternalChange(instance: UInt, _ change: MMKVStore.ChangeBatch.Kind) {
+    let state = Self.all.withLock { $0[instance] }
+    state?.markExternalChange(change)
+  }
+
+  /// Records an external change to every instance of a store with the identifier `id`. The C++
+  /// core reports a change by identifier alone, so stores with the same identifier in different
+  /// directories are over-notified, which only costs a spurious external change.
+  static func markExternalChange(id: String) {
+    let states = Self.all.withLock { states in
+      states.values.filter { $0.id.rawValue == id }
     }
-  }()
-}
-
-/// What one operation changed in a store, before it is tied to the store a listener subscribed
-/// through.
-struct StoreChanges: Sendable {
-  /// The keys set or removed, each once, in order.
-  var keys: [String]
-  /// Whether the store was changed from outside this package.
-  var isExternal: Bool
-
-  var isEmpty: Bool {
-    self.keys.isEmpty && !self.isExternal
+    for state in states {
+      state.markExternalChange(.wholeStore(.externalChange))
+    }
   }
 }
