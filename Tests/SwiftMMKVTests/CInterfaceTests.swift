@@ -77,6 +77,46 @@ import Testing
     }
   }
 
+  @Test func `A Store Opens With Each External Changes Configuration`() throws {
+    let valid: [swiftmmkv_external_changes] = [
+      SWIFTMMKV_EXTERNAL_CHANGES_DEFAULT,
+      swiftmmkv_external_changes_notifications_only(),
+      swiftmmkv_external_changes_polling(0.1, true),
+      swiftmmkv_external_changes_polling(0.05, false),
+      swiftmmkv_external_changes_polling(1e-9, false),
+      swiftmmkv_external_changes_manual()
+    ]
+    for option in valid {
+      let store = try CStore(mode: SWIFTMMKV_MODE_MULTI_PROCESS) {
+        swiftmmkv_configuration_set_external_changes($0, 99)
+        swiftmmkv_configuration_set_external_changes($0, option)
+      }
+      defer { store.destroy() }
+
+      #expect(swiftmmkv_store_set_string(store.handle, "name", "blob", 0) == true)
+      #expect(store.string(forKey: "name") == "blob")
+    }
+  }
+
+  @Test func `An Invalid External Changes Configuration Fails The Open`() {
+    let invalid: [swiftmmkv_external_changes] = [
+      99,
+      .max,
+      swiftmmkv_external_changes_polling(0, true),
+      swiftmmkv_external_changes_polling(-0.5, false),
+      swiftmmkv_external_changes_polling(.nan, true),
+      swiftmmkv_external_changes_polling(.infinity, true),
+      swiftmmkv_external_changes_polling(-.infinity, false)
+    ]
+    for option in invalid {
+      #expect(throws: CStatusError(status: SWIFTMMKV_INVALID_ARGUMENT)) {
+        try CStore(mode: SWIFTMMKV_MODE_MULTI_PROCESS) {
+          swiftmmkv_configuration_set_external_changes($0, option)
+        }
+      }
+    }
+  }
+
   @Test(
     arguments: [
       SWIFTMMKV_FILE_PROTECTION_COMPLETE_UNTIL_FIRST_USER_AUTHENTICATION,

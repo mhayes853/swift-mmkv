@@ -1,0 +1,369 @@
+import Foundation
+@_spi(Engines) import SwiftMMKV
+import Testing
+
+#if canImport(Darwin)
+  import Darwin
+  import Dispatch
+#endif
+
+/// Automatic external-change detection (polling and cross-process notifications) on the Swift
+/// engine.
+@Suite(.requires(.store, .multiProcess, .externalKeys))
+struct MMKVStoreAutomaticExternalChangesTests {
+  /// Waits up to `timeout` until `condition` returns `true`.
+  private func waitUntil(
+    timeout: Duration = .seconds(3),
+    _ condition: @escaping @Sendable () -> Bool
+  ) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+      if ContinuousClock.now >= deadline {
+        return false
+      }
+      try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
+  }
+
+  // MARK: - Configuration
+
+  @Test func `ExternalChanges Values Compare And Hash As Expected`() {
+    #expect(MMKVConfiguration.ExternalChanges.default == .polling(every: .milliseconds(250)))
+    #expect(MMKVConfiguration.ExternalChanges.default != .notificationsOnly)
+    #expect(MMKVConfiguration.ExternalChanges.default != .manual)
+    #expect(
+      MMKVConfiguration.ExternalChanges.polling(every: .milliseconds(10), notifications: true)
+        != .polling(every: .milliseconds(10), notifications: false)
+    )
+    // Intervals shorter than 1 ms clamp to 1 ms.
+    #expect(
+      MMKVConfiguration.ExternalChanges.polling(every: .zero)
+        == .polling(every: .milliseconds(1))
+    )
+    #expect(
+      MMKVConfiguration.ExternalChanges.polling(every: .seconds(-5))
+        == .polling(every: .milliseconds(1))
+    )
+  }
+
+  // MARK: - Polling
+
+  @Test(arguments: [nil, MMKVConfiguration.Encryption.aes128(key: "secret")])
+  func `Default Configuration Automatically Detects External Appends And Rewrites`(
+    encryption: MMKVConfiguration.Encryption?
+  ) async throws {
+    let (other, store) = try makeLinkedStores(
+      mode: .multiProcess,
+      encryption: encryption,
+      externalChanges: .default
+    )
+    other.set("keep", forKey: "kept")
+    other.set("drop", forKey: "removed")
+    let recorder = ChangeRecorder()
+    let subscription = store.subscribe(recorder.record)
+    defer { subscription.cancel() }
+
+    other.set("hello", forKey: "greeting")
+    #expect(await self.waitUntil { recorder.all.contains(.externalKey("greeting")) })
+    #expect(store.value(forKey: "greeting", as: String.self) == "hello")
+
+    // Removing multiple keys triggers a full rewrite of the file.
+    other.removeValues(forKeys: ["removed", "absent"])
+    #expect(await self.waitUntil { recorder.all.contains(.externalKey("removed")) })
+    #expect(store.value(forKey: "removed", as: String.self) == nil)
+    #expect(store.value(forKey: "kept", as: String.self) == "keep")
+  }
+
+  @Test func `Custom Polling Interval Delivers Changes To Async Sequences`() async throws {
+    let (other, store) = try makeLinkedStores(
+      mode: .multiProcess,
+      externalChanges: .polling(every: .milliseconds(10), notifications: false)
+    )
+    var values = store.values(forKey: "volume", as: Double.self).makeAsyncIterator()
+    #expect(await values.next() == .some(nil))
+
+    other.set(0.75, forKey: "volume")
+    #expect(await values.next() == .some(0.75))
+
+    other.removeValue(forKey: "volume")
+    #expect(await values.next() == .some(nil))
+  }
+
+  @Test func `Detects Writes Made By The C++ Engine Automatically`() async throws {
+    let directory = temporaryRootDirectory()
+    let cxx = try makeStore(
+      id: "interop-auto",
+      rootDirectory: directory,
+      mode: .multiProcess,
+      engine: .cxx
+    )
+    let swift = try makeStore(
+      id: "interop-auto",
+      rootDirectory: directory,
+      mode: .multiProcess,
+      externalChanges: .polling(every: .milliseconds(10), notifications: false),
+      engine: .swift
+    )
+    let recorder = ChangeRecorder()
+    let subscription = swift.subscribe(recorder.record)
+    defer { subscription.cancel() }
+
+    cxx.set("from-react-native", forKey: "token")
+    #expect(await self.waitUntil { recorder.all == [.externalKey("token")] })
+    #expect(swift.value(forKey: "token", as: String.self) == "from-react-native")
+  }
+
+  @Test func `Manual Configuration Does Not Check Until Asked`() async throws {
+    let (other, store) = try makeLinkedStores(mode: .multiProcess, externalChanges: .manual)
+    let recorder = ChangeRecorder()
+    let subscription = store.subscribe(recorder.record)
+    defer { subscription.cancel() }
+
+    other.set("value", forKey: "key")
+    try await Task.sleep(for: .milliseconds(60))
+    #expect(recorder.all.isEmpty)
+
+    store.checkForExternalChanges()
+    #expect(recorder.batches == [[.externalKey("key")]])
+  }
+
+  @Test func `NotificationsOnly Does Not Poll`() async throws {
+    // Linked stores use distinct paths, so Darwin notifications posted under one identifier do
+    // not target the other; this verifies no polling timer is running.
+    let (other, store) = try makeLinkedStores(
+      mode: .multiProcess,
+      externalChanges: .notificationsOnly
+    )
+    let recorder = ChangeRecorder()
+    let subscription = store.subscribe(recorder.record)
+    defer { subscription.cancel() }
+
+    other.set("value", forKey: "key")
+    try await Task.sleep(for: .milliseconds(60))
+    #expect(recorder.all.isEmpty)
+
+    store.checkForExternalChanges()
+    #expect(recorder.batches == [[.externalKey("key")]])
+  }
+
+  // MARK: - Lifecycle
+
+  @Test func `Stops Polling When The Last Subscription Ends And Resumes For A New One`()
+    async throws
+  {
+    let (other, store) = try makeLinkedStores(
+      mode: .multiProcess,
+      externalChanges: .polling(every: .milliseconds(10), notifications: false)
+    )
+    let firstRecorder = ChangeRecorder()
+    let firstSubscription = store.subscribe(firstRecorder.record)
+
+    other.set("one", forKey: "a")
+    #expect(await self.waitUntil { firstRecorder.all == [.externalKey("a")] })
+    firstSubscription.cancel()
+
+    other.set("two", forKey: "b")
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(firstRecorder.all == [.externalKey("a")])
+
+    // Subscribing again reloads any earlier writes during setup, then polls for subsequent ones.
+    let secondRecorder = ChangeRecorder()
+    let secondSubscription = store.subscribe(secondRecorder.record)
+    defer { secondSubscription.cancel() }
+
+    other.set("three", forKey: "c")
+    #expect(await self.waitUntil { secondRecorder.all.contains(.externalKey("c")) })
+    #expect(store.value(forKey: "c", as: String.self) == "three")
+  }
+
+  @Test func `Pauses While Suspended And Avoids Duplicate Batch On Resume`() async throws {
+    let (other, store) = try makeLinkedStores(
+      mode: .multiProcess,
+      externalChanges: .polling(every: .milliseconds(10), notifications: false)
+    )
+    let recorder = ChangeRecorder()
+    let subscription = store.subscribe(recorder.record)
+    defer { subscription.cancel() }
+
+    store.suspend()
+    other.set("while-suspended", forKey: "a")
+    try await Task.sleep(for: .milliseconds(60))
+    #expect(recorder.all.isEmpty)
+
+    store.resume()
+    // Wait several poll cycles: `.resumed` already notified listeners, so no redundant external
+    // batch should arrive for the write made during suspension.
+    try await Task.sleep(for: .milliseconds(60))
+    #expect(recorder.batches == [[.wholeStore(.resumed)]])
+    #expect(store.value(forKey: "a", as: String.self) == "while-suspended")
+
+    // Writes after resume are still picked up automatically.
+    other.set("after-resume", forKey: "b")
+    #expect(await self.waitUntil { recorder.all.contains(.externalKey("b")) })
+    #expect(store.value(forKey: "b", as: String.self) == "after-resume")
+  }
+
+  @Test func `A Store Subscribed While Suspended Polls Automatically Once Resumed`() async throws {
+    let (other, store) = try makeLinkedStores(
+      mode: .multiProcess,
+      externalChanges: .polling(every: .milliseconds(10), notifications: false)
+    )
+    store.suspend()
+    let recorder = ChangeRecorder()
+    let subscription = store.subscribe(recorder.record)
+    defer { subscription.cancel() }
+
+    store.resume()
+    #expect(recorder.batches == [[.wholeStore(.resumed)]])
+
+    // No manual read before the external write: resume loaded the store and started polling.
+    other.set("live", forKey: "k")
+    #expect(await self.waitUntil { recorder.all.contains(.externalKey("k")) })
+    #expect(store.value(forKey: "k", as: String.self) == "live")
+  }
+
+  @Test func `Closing A Store From Inside A Polled Listener Does Not Deadlock`() async throws {
+    let (other, store) = try makeLinkedStores(
+      mode: .multiProcess,
+      externalChanges: .polling(every: .milliseconds(10), notifications: false)
+    )
+    let recorder = ChangeRecorder()
+    let subscription = store.subscribe { batch in
+      recorder.record(batch)
+      if batch.hasChangeCandidate(forKey: "close-me") {
+        store.close()
+      }
+    }
+    defer { subscription.cancel() }
+
+    other.set(true, forKey: "close-me")
+    #expect(await self.waitUntil { store.isClosed })
+    #expect(recorder.batches == [[.externalKey("close-me")], [.wholeStore(.closed)]])
+  }
+
+  @Test func `Multiple Polled Stores Share The Poller Independently`() async throws {
+    let (other1, store1) = try makeLinkedStores(
+      mode: .multiProcess,
+      externalChanges: .polling(every: .milliseconds(10), notifications: false)
+    )
+    let (other2, store2) = try makeLinkedStores(
+      mode: .multiProcess,
+      externalChanges: .polling(every: .milliseconds(15), notifications: false)
+    )
+    let recorder1 = ChangeRecorder()
+    let recorder2 = ChangeRecorder()
+    let sub1 = store1.subscribe(recorder1.record)
+    let sub2 = store2.subscribe(recorder2.record)
+    defer {
+      sub1.cancel()
+      sub2.cancel()
+    }
+
+    other1.set(1, forKey: "first")
+    other2.set(2, forKey: "second")
+
+    #expect(
+      await self.waitUntil {
+        recorder1.all == [.externalKey("first")] && recorder2.all == [.externalKey("second")]
+      }
+    )
+  }
+
+  // MARK: - Darwin Push Notifications
+
+  #if canImport(Darwin)
+    @Test func `NotificationsOnly Wakes Immediately On Darwin Notification`() async throws {
+      let (other, store) = try makeLinkedStores(
+        mode: .multiProcess,
+        externalChanges: .notificationsOnly
+      )
+      let name = try #require(store.externalChangeNotificationName)
+      let recorder = ChangeRecorder()
+      let subscription = store.subscribe(recorder.record)
+      defer { subscription.cancel() }
+
+      other.set("pushed", forKey: "key")
+      try await Task.sleep(for: .milliseconds(40))
+      #expect(recorder.all.isEmpty)
+
+      _ = notify_post(name)
+      #expect(await self.waitUntil { recorder.batches == [[.externalKey("key")]] })
+      #expect(store.value(forKey: "key", as: String.self) == "pushed")
+    }
+
+    @Test func `MultiProcess Writer Posts Darwin Notification Even Without Local Listeners`()
+      async throws
+    {
+      let writer = try makeStore(
+        id: "writer-push-\(UUID().uuidString)",
+        mode: .multiProcess,
+        externalChanges: .notificationsOnly
+      )
+      let name = try #require(writer.externalChangeNotificationName)
+      let counter = DarwinNotificationCounter(name: name)
+      defer { counter.cancel() }
+
+      // Isolated write posts immediately.
+      #expect(writer.set("hello", forKey: "greeting"))
+      #expect(await self.waitUntil { counter.count >= 1 })
+
+      // A locked batch posts after releasing the lock.
+      let beforeBatch = counter.count
+      try await Task.sleep(for: .milliseconds(5))
+      writer.withExclusiveLock { store in
+        store.set("a", forKey: "k1")
+        store.set("b", forKey: "k2")
+      }
+      #expect(await self.waitUntil { counter.count > beforeBatch })
+
+      // `removeAll` without local listeners also posts.
+      let beforeClear = counter.count
+      try await Task.sleep(for: .milliseconds(5))
+      writer.removeAll()
+      #expect(await self.waitUntil { counter.count > beforeClear })
+    }
+  #endif
+}
+
+#if canImport(Darwin)
+  /// Counts Darwin notifications delivered for one notification name.
+  private final class DarwinNotificationCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _count = 0
+    private var token: Int32 = NOTIFY_TOKEN_INVALID
+
+    var count: Int {
+      self.lock.withLock { self._count }
+    }
+
+    init(name: String) {
+      let queue = DispatchQueue(label: "swiftmmkv.tests.darwin-counter")
+      var token: Int32 = NOTIFY_TOKEN_INVALID
+      let status = notify_register_dispatch(name, &token, queue) { [weak self] _ in
+        self?.increment()
+      }
+      if status == NOTIFY_STATUS_OK {
+        self.token = token
+      }
+    }
+
+    deinit {
+      self.cancel()
+    }
+
+    func cancel() {
+      let token = self.lock.withLock { () -> Int32 in
+        defer { self.token = NOTIFY_TOKEN_INVALID }
+        return self.token
+      }
+      if token != NOTIFY_TOKEN_INVALID {
+        _ = notify_cancel(token)
+      }
+    }
+
+    private func increment() {
+      self.lock.withLock { self._count += 1 }
+    }
+  }
+#endif

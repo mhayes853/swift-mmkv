@@ -626,10 +626,13 @@ A listener is given one batch for each change, and a batch is one of three kinds
 - `localKeys` holds the keys one operation set or removed through this package, in this process,
   each once. An operation is one call, or everything the body of a `withExclusiveLock` does, so
   a body that writes three keys is one batch of three, delivered after all three are written.
-- `externalKeys` holds the keys another process, or another copy of MMKV, set or removed. A
-  store only notices such a change when it is next used or when `checkForExternalChanges()` is
-  called, and the changes it notices together come as one batch, before the batch of the
-  operation that noticed them.
+- `externalKeys` holds the keys another process, or another copy of MMKV, set or removed. On the
+  Swift engine, a multi-process store watches for external changes automatically while it has
+  listeners—using Darwin push notifications between `swift-mmkv` instances on Apple platforms
+  and lock-free metadata polling (every 250 ms by default) for other writers such as
+  `react-native-mmkv`. Configure this with `MMKVConfiguration.externalChanges` (`.default`,
+  `.notificationsOnly`, `.polling(every:notifications:)`, or `.manual`). The changes noticed
+  together come as one batch, before the batch of any operation that noticed them.
 - `wholeStore` says any key may read differently, with a reason: an external change whose keys
   the store couldn't tell (`.externalChange`), or the store being resumed, restored from a
   backup, or closed. Closing gives the last batch a listener receives.

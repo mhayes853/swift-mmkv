@@ -645,11 +645,19 @@ extension MMKVStore {
   /// Checks whether another process, or another copy of MMKV, changed the store, reloading it
   /// and telling listeners what changed if so.
   ///
-  /// Reads and writes make the same check, so this is only needed to notice a change while the
-  /// store is otherwise idle. It does nothing for a single-process store.
+  /// Reads and writes make the same check, and multi-process stores on the Swift engine also
+  /// watch for external changes automatically according to
+  /// ``MMKVConfiguration/externalChanges``. Call this when using
+  /// ``MMKVConfiguration/ExternalChanges/manual``, or to force an immediate check without
+  /// waiting for the next poll. It does nothing for a single-process store.
   public func checkForExternalChanges() {
     self.core.checkContentChanged()
     self.core.operationDidFinish()
+  }
+
+  /// Cross-process notification name for this store, if the engine supports it.
+  package var externalChangeNotificationName: String? {
+    self.core.engine.externalChangeNotificationName
   }
 }
 

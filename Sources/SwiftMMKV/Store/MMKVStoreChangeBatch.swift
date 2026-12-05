@@ -54,11 +54,14 @@ extension MMKVStore.ChangeBatch {
     /// Another process, or another copy of MMKV in this process, set or removed these keys.
     /// Each key is here once.
     ///
-    /// Only stores on the Swift engine report this. A store only notices such a change when it
-    /// is next read or written, or when ``MMKVStore/checkForExternalChanges()`` is called, and
-    /// the changes it notices together are reported together. The keys are those that may read
-    /// differently: every key another process wrote since the store last looked, or, when that
-    /// process rewrote the whole file, every key whose value is now different.
+    /// Only stores on the Swift engine report this. By default a multi-process store watches
+    /// for external changes automatically while it has listeners (see
+    /// ``MMKVConfiguration/externalChanges``); with
+    /// ``MMKVConfiguration/ExternalChanges/manual``, a store notices them when it is next read
+    /// or written or when ``MMKVStore/checkForExternalChanges()`` is called. The changes it
+    /// notices together are reported together. The keys are those that may read differently:
+    /// every key another process wrote since the store last looked, or, when that process
+    /// rewrote the whole file, every key whose value is now different.
     case externalKeys([String])
 
     /// Any key may read differently, and the store can't say which.
