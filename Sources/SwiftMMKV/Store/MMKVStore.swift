@@ -729,29 +729,27 @@ extension MMKVStore {
   /// Runs each operation that takes the file lock inside `activity` from now on, or directly if
   /// it is `nil`. Every ``MMKVStore`` over the same files shares it. A single-process store takes
   /// no file lock, so this does nothing to one.
+  ///
+  /// Setting an activity also pauses automatic metadata polling so idle background polls do not
+  /// keep the app running; clearing it resumes polling.
   package func setExpiringActivity(_ activity: ExpiringActivity?) {
     guard self.core.state.canSuspend else { return }
+    self.core.state.watcher?.setPollingPaused(activity != nil)
     self.core.state.gate.setActivity(activity)
   }
 
-  /// Stops running operations inside `activity`, unless the store has been given another one.
+  /// Stops running operations inside `activity`, unless the store has been given another one,
+  /// and resumes automatic metadata polling if `activity` was active.
   package func removeExpiringActivity(_ activity: ExpiringActivity) {
-    self.core.state.gate.removeActivity(activity)
+    guard self.core.state.gate.removeActivity(activity) else { return }
+    self.core.state.watcher?.setPollingPaused(false)
   }
 
-  /// Pauses automatic metadata polling while the app is in the background, keyed by `token`.
-  package func pauseExternalChangePolling(token: ObjectIdentifier) {
-    self.core.state.watcher?.pausePolling(token: token)
-  }
-
-  /// Resumes automatic metadata polling paused with `token`, and checks for external changes
-  /// immediately if the store has listeners and was not suspended.
-  package func resumeExternalChangePolling(token: ObjectIdentifier, checkIfChanged: Bool) {
-    guard let watcher = self.core.state.watcher else { return }
-    watcher.resumePolling(token: token)
-    if checkIfChanged, self.core.state.hasListeners {
-      watcher.checkIfChanged(blocking: false)
-    }
+  /// Checks for external changes immediately if this store watches for them automatically and
+  /// has active listeners.
+  package func checkForExternalChangesIfWatching() {
+    guard let watcher = self.core.state.watcher, self.core.state.hasListeners else { return }
+    watcher.checkIfChanged(blocking: false)
   }
 }
 

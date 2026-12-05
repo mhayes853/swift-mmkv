@@ -99,13 +99,16 @@ final class StoreGate: @unchecked Sendable {
   }
 
   /// Stops running operations inside `activity`, unless the gate has another activity by now.
-  func removeActivity(_ activity: ExpiringActivity) {
+  ///
+  /// - Returns: Whether `activity` was the gate's active activity and was removed.
+  @discardableResult
+  func removeActivity(_ activity: ExpiringActivity) -> Bool {
     pthread_mutex_lock(self.mutex)
     defer { pthread_mutex_unlock(self.mutex) }
-    if self.activity === activity {
-      self.activity = nil
-      mmkv_atomic_store(self.hasActivity, 0)
-    }
+    guard self.activity === activity else { return false }
+    self.activity = nil
+    mmkv_atomic_store(self.hasActivity, 0)
+    return true
   }
 
   /// Begins an operation that runs none of the caller's code.

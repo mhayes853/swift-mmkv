@@ -118,7 +118,6 @@
 
     deinit {
       self.removeActivity()
-      self.resumePolling(checkIfChanged: false)
     }
 
     /// Resumes the stores if `isActive`, and suspends them otherwise. Calling this again with
@@ -139,7 +138,6 @@
     public func invalidate() {
       self.observation.invalidate()
       self.removeActivity()
-      self.resumePolling(checkIfChanged: false)
     }
 
     private func enterBackground() {
@@ -148,9 +146,7 @@
         // Nothing can keep the app running, so it must not hold a lock from here on.
         return self.setActive(false)
       }
-      let token = ObjectIdentifier(self)
       for store in self.stores {
-        store.pauseExternalChangePolling(token: token)
         store.setExpiringActivity(activity)
       }
     }
@@ -158,11 +154,12 @@
     private func enterForeground() {
       guard !self.observation.isInvalidated else { return }
       self.removeActivity()
-      let token = ObjectIdentifier(self)
       for store in self.stores {
         let wasSuspended = store.isSuspended
         store.resume()
-        store.resumeExternalChangePolling(token: token, checkIfChanged: !wasSuspended)
+        if !wasSuspended {
+          store.checkForExternalChangesIfWatching()
+        }
       }
     }
 
@@ -170,13 +167,6 @@
       guard let activity = self.activity else { return }
       for store in self.stores {
         store.removeExpiringActivity(activity)
-      }
-    }
-
-    private nonisolated func resumePolling(checkIfChanged: Bool) {
-      let token = ObjectIdentifier(self)
-      for store in self.stores {
-        store.resumeExternalChangePolling(token: token, checkIfChanged: checkIfChanged)
       }
     }
 

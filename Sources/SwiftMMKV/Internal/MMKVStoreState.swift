@@ -21,6 +21,12 @@ final class MMKVStoreState: Sendable {
     /// Whether a local write occurred while changes were deferred and still needs a
     /// cross-process push notification once unlocked.
     var hasPendingExternalPost = false
+
+    mutating func takeExternalPost(including isLocalWrite: Bool) -> Bool {
+      let shouldPost = isLocalWrite || self.hasPendingExternalPost
+      self.hasPendingExternalPost = false
+      return shouldPost
+    }
   }
 
   let id: MMKVStore.ID
@@ -100,13 +106,10 @@ final class MMKVStoreState: Sendable {
     let (delivery, shouldPost): (Delivery, Bool) = self.registrations.withLock { registrations in
       guard registrations.deferralDepth == 0 else {
         registrations.pending.add(kind)
-        if isLocalWrite {
-          registrations.hasPendingExternalPost = true
-        }
+        if isLocalWrite { registrations.hasPendingExternalPost = true }
         return (.nothing, false)
       }
-      let shouldPost = isLocalWrite || registrations.hasPendingExternalPost
-      registrations.hasPendingExternalPost = false
+      let shouldPost = registrations.takeExternalPost(including: isLocalWrite)
       guard !registrations.listeners.isEmpty else {
         registrations.pending = ChangeQueue()
         return (.nothing, shouldPost)
@@ -131,8 +134,7 @@ final class MMKVStoreState: Sendable {
         registrations.hasPendingExternalPost = true
         return false
       }
-      registrations.hasPendingExternalPost = false
-      return true
+      return registrations.takeExternalPost(including: true)
     }
     if shouldPost {
       self.watcher?.postLocalChange()
@@ -197,8 +199,7 @@ final class MMKVStoreState: Sendable {
         }
         return (.nothing, false)
       }
-      let shouldPost = key != nil || registrations.hasPendingExternalPost
-      registrations.hasPendingExternalPost = false
+      let shouldPost = registrations.takeExternalPost(including: key != nil)
       guard !registrations.pending.isEmpty else {
         guard let key, !registrations.listeners.isEmpty else { return (.nothing, shouldPost) }
         return (.batches([], then: .localKeys([key]), registrations.listenerList), shouldPost)

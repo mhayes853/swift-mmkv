@@ -5,17 +5,17 @@ final class ExternalChangeWatcher: Sendable {
     weak var storeState: MMKVStoreState?
     var hasListeners = false
     var isSuspended = false
+    var isPollingPaused = false
     var isClosed = false
-    var pollingPauseTokens = Set<ObjectIdentifier>()
-    var pollerID: UInt64?
-    var notificationSubscription: CrossProcessNotifier.Subscription?
+    var pollSubscription: MMKVSubscription?
+    var notificationSubscription: MMKVSubscription?
 
-    var shouldPoll: Bool {
-      self.hasListeners && !self.isSuspended && !self.isClosed && self.pollingPauseTokens.isEmpty
+    var isActive: Bool {
+      self.hasListeners && !self.isSuspended && !self.isClosed
     }
 
-    var shouldListenForNotifications: Bool {
-      self.hasListeners && !self.isSuspended && !self.isClosed
+    var shouldPoll: Bool {
+      self.isActive && !self.isPollingPaused
     }
   }
 
@@ -30,23 +30,17 @@ final class ExternalChangeWatcher: Sendable {
     self.publisher != nil
   }
 
-  /// Whether this watcher has any automatic observation configured (push or polling).
-  var isAutomatic: Bool {
-    self.notificationName != nil || self.pollInterval != nil
-  }
-
   init?(
     engine: any MMKVEngine,
     configuration: MMKVConfiguration.ExternalChanges
   ) {
     guard let notificationName = engine.externalChangeNotificationName else { return nil }
-    let usesNotifications = configuration.usesNotifications
-    let pollInterval = configuration.pollInterval
-    guard usesNotifications || pollInterval != nil else { return nil }
+    guard configuration.usesNotifications || configuration.pollInterval != nil else { return nil }
     self.engine = engine
-    self.notificationName = usesNotifications ? notificationName : nil
-    self.pollInterval = pollInterval
-    self.publisher = usesNotifications ? CrossProcessNotifier.Publisher(name: notificationName) : nil
+    self.notificationName = configuration.usesNotifications ? notificationName : nil
+    self.pollInterval = configuration.pollInterval
+    self.publisher =
+      configuration.usesNotifications ? CrossProcessNotifier.Publisher(name: notificationName) : nil
   }
 
   /// Attaches the owning store state before the state is exposed to callers.
@@ -72,31 +66,14 @@ final class ExternalChangeWatcher: Sendable {
     self.update { $0.isSuspended = isSuspended }
   }
 
-  func pausePolling(token: ObjectIdentifier) {
-    self.update { $0.pollingPauseTokens.insert(token) }
-  }
-
-  func resumePolling(token: ObjectIdentifier) {
-    self.update { $0.pollingPauseTokens.remove(token) }
+  func setPollingPaused(_ isPaused: Bool) {
+    self.update { $0.isPollingPaused = isPaused }
   }
 
   /// Stops all watching and flushes any pending write notification before the store closes.
   func close() {
-    let (pollerID, notificationSubscription) = self.state.withLock { state -> (
-      UInt64?, CrossProcessNotifier.Subscription?
-    ) in
-      state.isClosed = true
-      defer {
-        state.pollerID = nil
-        state.notificationSubscription = nil
-      }
-      return (state.pollerID, state.notificationSubscription)
-    }
-    if let pollerID {
-      ExternalChangePoller.shared.remove(pollerID)
-    }
-    notificationSubscription?.cancel()
-    self.publisher?.close()
+    self.update { $0.isClosed = true }
+    self.publisher?.flush(closing: true)
   }
 
   /// Checks whether mapped metadata changed without taking a file lock, and if so runs a full
@@ -118,83 +95,52 @@ final class ExternalChangeWatcher: Sendable {
   }
 
   private func update(_ mutate: (inout State) -> Void) {
-    enum PollAction {
-      case none
-      case start(Duration)
-      case stop(UInt64)
-    }
-    enum NotifyAction {
-      case none
-      case start(String)
-      case stop(CrossProcessNotifier.Subscription)
-    }
-
-    let (pollAction, notifyAction) = self.state.withLock { state -> (PollAction, NotifyAction) in
-      mutate(&state)
-
-      let pollAction: PollAction
-      if state.shouldPoll, let interval = self.pollInterval {
-        pollAction = state.pollerID == nil ? .start(interval) : .none
-      } else if let pollerID = state.pollerID {
-        state.pollerID = nil
-        pollAction = .stop(pollerID)
-      } else {
-        pollAction = .none
-      }
-
-      let notifyAction: NotifyAction
-      if state.shouldListenForNotifications, let name = self.notificationName {
-        notifyAction = state.notificationSubscription == nil ? .start(name) : .none
-      } else if let subscription = state.notificationSubscription {
-        state.notificationSubscription = nil
-        notifyAction = .stop(subscription)
-      } else {
-        notifyAction = .none
-      }
-
-      return (pollAction, notifyAction)
-    }
-
-    switch pollAction {
-    case .none:
-      break
-    case .stop(let pollerID):
-      ExternalChangePoller.shared.remove(pollerID)
-    case .start(let interval):
-      let pollerID = ExternalChangePoller.shared.add(interval: interval) { [weak self] in
-        self?.checkIfChanged(blocking: false)
-      }
-      let shouldRemove = self.state.withLock { state -> Bool in
-        guard state.shouldPoll, state.pollerID == nil else { return true }
-        state.pollerID = pollerID
-        return false
-      }
-      if shouldRemove {
-        ExternalChangePoller.shared.remove(pollerID)
-      }
-    }
-
-    switch notifyAction {
-    case .none:
-      break
-    case .stop(let subscription):
-      subscription.cancel()
-    case .start(let name):
-      guard
-        let subscription = CrossProcessNotifier.subscribe(name: name, { [weak self] in
-          self?.checkIfChanged(blocking: true)
-        })
-      else {
-        return
-      }
-      let shouldCancel = self.state.withLock { state -> Bool in
-        guard state.shouldListenForNotifications, state.notificationSubscription == nil else {
-          return true
+    self.state.withLock { mutate(&$0) }
+    if let interval = self.pollInterval {
+      self.reconcile(\.pollSubscription, shouldRun: \.shouldPoll) {
+        ExternalChangePoller.shared.add(interval: interval) { [weak self] in
+          self?.checkIfChanged(blocking: false)
         }
-        state.notificationSubscription = subscription
-        return false
       }
-      if shouldCancel {
+    }
+    if let name = self.notificationName {
+      self.reconcile(\.notificationSubscription, shouldRun: \.isActive) {
+        CrossProcessNotifier.subscribe(name: name) { [weak self] in
+          self?.checkIfChanged(blocking: true)
+        }
+      }
+    }
+  }
+
+  /// Starts or cancels the subscription at `slot` so its presence matches `shouldRun`, running
+  /// side effects outside the lock.
+  private func reconcile(
+    _ slot: WritableKeyPath<State, MMKVSubscription?>,
+    shouldRun: KeyPath<State, Bool>,
+    start: () -> MMKVSubscription?
+  ) {
+    enum Action { case none, start, stop(MMKVSubscription) }
+    let action: Action = self.state.withLock { state in
+      if state[keyPath: shouldRun] {
+        return state[keyPath: slot] == nil ? .start : .none
+      }
+      guard let existing = state[keyPath: slot] else { return .none }
+      state[keyPath: slot] = nil
+      return .stop(existing)
+    }
+    switch action {
+    case .none:
+      break
+    case .stop(let existing):
+      existing.cancel()
+    case .start:
+      guard let subscription = start() else { return }
+      let keep = self.state.withLock { state -> Bool in
+        guard state[keyPath: shouldRun], state[keyPath: slot] == nil else { return false }
+        state[keyPath: slot] = subscription
+        return true
+      }
+      if !keep {
         subscription.cancel()
       }
     }

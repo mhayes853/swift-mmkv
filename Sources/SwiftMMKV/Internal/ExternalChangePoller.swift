@@ -51,14 +51,17 @@ final class ExternalChangePoller: @unchecked Sendable {
     self.mutex.deallocate()
   }
 
-  /// Registers `check` to run every `interval`, returning a handle for ``remove(_:)``.
-  func add(interval: Duration, check: @escaping @Sendable () -> Void) -> UInt64 {
+  /// Registers `check` to run every `interval` until the returned subscription is cancelled.
+  ///
+  /// Cancelling does not wait for an in-flight `check` on the poller thread, so it is safe to
+  /// cancel from inside `check` itself (for example, closing a store from a listener). Callers
+  /// rely on ``StoreGate`` to drain in-flight checks on suspend or close.
+  func add(interval: Duration, check: @escaping @Sendable () -> Void) -> MMKVSubscription {
     let intervalNanos = Self.nanoseconds(for: interval)
     let now = Self.monotonicNowNanos()
     pthread_mutex_lock(self.mutex)
     let id = self.nextID
-    self.nextID &+= 1
-    if self.nextID == 0 { self.nextID = 1 }
+    self.nextID = self.nextID == .max ? 1 : self.nextID + 1
     self.entries[id] = Entry(
       intervalNanos: intervalNanos,
       nextDeadlineNanos: now &+ intervalNanos,
@@ -70,18 +73,12 @@ final class ExternalChangePoller: @unchecked Sendable {
     }
     pthread_cond_signal(self.cond)
     pthread_mutex_unlock(self.mutex)
-    return id
+    return MMKVSubscription { self.remove(id) }
   }
 
-  /// Unregisters the entry `id` returned by ``add(interval:check:)``.
-  ///
-  /// Does not wait for an in-flight `check` on the poller thread, so it is safe to call from
-  /// inside `check` itself (for example, cancelling a subscription or closing a store from a
-  /// listener). Callers rely on ``StoreGate`` to drain in-flight checks on suspend or close.
-  func remove(_ id: UInt64) {
+  private func remove(_ id: UInt64) {
     pthread_mutex_lock(self.mutex)
-    let removed = self.entries.removeValue(forKey: id)
-    if removed != nil {
+    if self.entries.removeValue(forKey: id) != nil {
       pthread_cond_signal(self.cond)
     }
     pthread_mutex_unlock(self.mutex)
@@ -91,35 +88,18 @@ final class ExternalChangePoller: @unchecked Sendable {
     var attr = pthread_attr_t()
     pthread_attr_init(&attr)
     pthread_attr_setdetachstate(&attr, Int32(PTHREAD_CREATE_DETACHED))
+    defer { pthread_attr_destroy(&attr) }
     let context = Unmanaged.passUnretained(self).toOpaque()
     #if canImport(Darwin)
       var thread: pthread_t?
-      _ = pthread_create(
-        &thread,
-        &attr,
-        { pointer in
-          Unmanaged<ExternalChangePoller>.fromOpaque(pointer).takeUnretainedValue().runLoop()
-          return nil
-        },
-        context
-      )
+      _ = pthread_create(&thread, &attr, { runPollerThread($0) }, context)
     #else
       var thread = pthread_t()
-      _ = pthread_create(
-        &thread,
-        &attr,
-        { pointer in
-          guard let pointer else { return nil }
-          Unmanaged<ExternalChangePoller>.fromOpaque(pointer).takeUnretainedValue().runLoop()
-          return nil
-        },
-        context
-      )
+      _ = pthread_create(&thread, &attr, { runPollerThread($0) }, context)
     #endif
-    pthread_attr_destroy(&attr)
   }
 
-  private func runLoop() {
+  fileprivate func runLoop() {
     pthread_mutex_lock(self.mutex)
     while true {
       while self.entries.isEmpty {
@@ -132,40 +112,34 @@ final class ExternalChangePoller: @unchecked Sendable {
         if entry.nextDeadlineNanos <= now {
           due.append(entry.check)
           let next = now.addingReportingOverflow(entry.intervalNanos)
-          let nextDeadline = next.overflow ? UInt64.max : next.partialValue
-          self.entries[id]?.nextDeadlineNanos = nextDeadline
-          if nextDeadline < earliest {
-            earliest = nextDeadline
-          }
+          self.entries[id]?.nextDeadlineNanos = next.overflow ? .max : next.partialValue
         } else if entry.nextDeadlineNanos < earliest {
           earliest = entry.nextDeadlineNanos
         }
       }
       if !due.isEmpty {
         pthread_mutex_unlock(self.mutex)
-        for check in due {
-          check()
-        }
+        for check in due { check() }
         pthread_mutex_lock(self.mutex)
-        continue
+      } else {
+        self.waitLocked(until: earliest, now: now)
       }
-      let waitNanos = earliest > now ? earliest - now : 1
-      self.waitLocked(forNanoseconds: waitNanos, deadlineNanos: earliest)
     }
   }
 
-  private func waitLocked(forNanoseconds waitNanos: UInt64, deadlineNanos: UInt64) {
+  private func waitLocked(until deadlineNanos: UInt64, now: UInt64) {
     let maxSeconds = UInt64(Int32.max)
     #if canImport(Darwin)
+      let waitNanos = deadlineNanos > now ? deadlineNanos - now : 1
       let seconds = min(waitNanos / 1_000_000_000, maxSeconds)
       let nanos = seconds == maxSeconds ? 0 : waitNanos % 1_000_000_000
       var relative = timespec(tv_sec: Int(seconds), tv_nsec: Int(nanos))
       _ = pthread_cond_timedwait_relative_np(self.cond, self.mutex, &relative)
     #else
-      let clampedDeadline = min(deadlineNanos, maxSeconds * 1_000_000_000)
+      let clamped = min(deadlineNanos, maxSeconds * 1_000_000_000)
       var absolute = timespec(
-        tv_sec: Int(clampedDeadline / 1_000_000_000),
-        tv_nsec: Int(clampedDeadline % 1_000_000_000)
+        tv_sec: Int(clamped / 1_000_000_000),
+        tv_nsec: Int(clamped % 1_000_000_000)
       )
       _ = pthread_cond_timedwait(self.cond, self.mutex, &absolute)
     #endif
@@ -182,13 +156,16 @@ final class ExternalChangePoller: @unchecked Sendable {
   }
 
   private static func nanoseconds(for duration: Duration) -> UInt64 {
-    let clamped = max(duration, MMKVConfiguration.ExternalChanges.minimumPollInterval)
-    let (seconds, attoseconds) = clamped.components
+    let (seconds, attoseconds) = max(duration, MMKVConfiguration.ExternalChanges.minimumPollInterval)
+      .components
     let maxSeconds = Int64(Int32.max)
-    if seconds >= maxSeconds {
-      return UInt64(maxSeconds) * 1_000_000_000
-    }
-    let total = seconds * 1_000_000_000 + attoseconds / 1_000_000_000
-    return UInt64(max(total, 1_000_000))
+    guard seconds < maxSeconds else { return UInt64(maxSeconds) * 1_000_000_000 }
+    return UInt64(max(seconds * 1_000_000_000 + attoseconds / 1_000_000_000, 1_000_000))
   }
+}
+
+private func runPollerThread(_ pointer: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {
+  guard let pointer else { return nil }
+  Unmanaged<ExternalChangePoller>.fromOpaque(pointer).takeUnretainedValue().runLoop()
+  return nil
 }

@@ -192,12 +192,12 @@ private func makeExternalChanges(
     payload == 0 ? .notificationsOnly : nil
   case .manual:
     payload == 0 ? .manual : nil
-  case .polling:
+  case .polling, .pollingWithNotifications:
     payload >= externalChangesMinNanoseconds
-      ? .polling(every: .nanoseconds(Int64(payload)), notifications: false) : nil
-  case .pollingWithNotifications:
-    payload >= externalChangesMinNanoseconds
-      ? .polling(every: .nanoseconds(Int64(payload)), notifications: true) : nil
+      ? .polling(
+        every: .nanoseconds(Int64(payload)),
+        notifications: tag == ExternalChangesCase.pollingWithNotifications.rawValue
+      ) : nil
   case nil:
     nil
   }
