@@ -1,3 +1,4 @@
+use std::ffi::c_char;
 use std::path::{Path, PathBuf};
 
 use swiftmmkv_sys as raw;
@@ -30,28 +31,61 @@ impl Directory {
         Config::new(&self.path, mode)
     }
 
+    fn query_store(
+        &self,
+        id: &str,
+        f: unsafe extern "C" fn(*const c_char, *const c_char) -> bool,
+    ) -> bool {
+        assert_abi_version();
+        let (Ok(c_dir), Some(c_id)) = (path_to_cstring(&self.path), to_cstring(id)) else {
+            return false;
+        };
+        unsafe { f(c_dir.as_ptr(), c_id.as_ptr()) }
+    }
+
+    fn backup_store_op(
+        &self,
+        id: &str,
+        backup_dir: &Path,
+        f: unsafe extern "C" fn(
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            *mut bool,
+        ) -> raw::swiftmmkv_status,
+    ) -> Result<bool> {
+        check_abi_version()?;
+        let c_dir = path_to_cstring(&self.path)?;
+        let c_id = to_cstring(id).ok_or(Error::InvalidString)?;
+        let c_backup = path_to_cstring(backup_dir)?;
+        let mut out = false;
+        let status = unsafe { f(c_dir.as_ptr(), c_id.as_ptr(), c_backup.as_ptr(), &mut out) };
+        Error::from_status(status)?;
+        Ok(out)
+    }
+
+    fn backup_all_op(
+        &self,
+        backup_dir: &Path,
+        f: unsafe extern "C" fn(*const c_char, *const c_char, *mut usize) -> raw::swiftmmkv_status,
+    ) -> Result<usize> {
+        check_abi_version()?;
+        let c_dir = path_to_cstring(&self.path)?;
+        let c_backup = path_to_cstring(backup_dir)?;
+        let mut count: usize = 0;
+        let status = unsafe { f(c_dir.as_ptr(), c_backup.as_ptr(), &mut count) };
+        Error::from_status(status)?;
+        Ok(count)
+    }
+
     /// Returns whether this directory holds a store with identifier `id`.
     pub fn contains_store(&self, id: &str) -> bool {
-        assert_abi_version();
-        let Ok(c_dir) = path_to_cstring(&self.path) else {
-            return false;
-        };
-        let Some(c_id) = to_cstring(id) else {
-            return false;
-        };
-        unsafe { raw::swiftmmkv_directory_contains_store(c_dir.as_ptr(), c_id.as_ptr()) }
+        self.query_store(id, raw::swiftmmkv_directory_contains_store)
     }
 
     /// Returns whether the store with identifier `id` has files matching their checksum.
     pub fn is_store_valid(&self, id: &str) -> bool {
-        assert_abi_version();
-        let Ok(c_dir) = path_to_cstring(&self.path) else {
-            return false;
-        };
-        let Some(c_id) = to_cstring(id) else {
-            return false;
-        };
-        unsafe { raw::swiftmmkv_directory_is_store_valid(c_dir.as_ptr(), c_id.as_ptr()) }
+        self.query_store(id, raw::swiftmmkv_directory_is_store_valid)
     }
 
     /// Deletes the files of store `id`, returning whether there were any files to remove.
@@ -85,59 +119,30 @@ impl Directory {
 
     /// Copies the files of store `id` into `backup_dir`, returning whether the store existed.
     pub fn back_up_store(&self, id: &str, backup_dir: impl AsRef<Path>) -> Result<bool> {
-        check_abi_version()?;
-        let c_dir = path_to_cstring(&self.path)?;
-        let c_id = to_cstring(id).ok_or(Error::InvalidString)?;
-        let c_backup = path_to_cstring(backup_dir.as_ref())?;
-        let mut backed_up = false;
-        let status = unsafe {
-            raw::swiftmmkv_directory_back_up_store(
-                c_dir.as_ptr(),
-                c_id.as_ptr(),
-                c_backup.as_ptr(),
-                &mut backed_up,
-            )
-        };
-        Error::from_status(status)?;
-        Ok(backed_up)
+        self.backup_store_op(
+            id,
+            backup_dir.as_ref(),
+            raw::swiftmmkv_directory_back_up_store,
+        )
     }
 
     /// Copies every store in this directory into `backup_dir`, returning the number backed up.
     ///
     /// On partial failure, returns [`Error::StoresNotBackedUp`].
     pub fn back_up_all_stores(&self, backup_dir: impl AsRef<Path>) -> Result<usize> {
-        check_abi_version()?;
-        let c_dir = path_to_cstring(&self.path)?;
-        let c_backup = path_to_cstring(backup_dir.as_ref())?;
-        let mut count: usize = 0;
-        let status = unsafe {
-            raw::swiftmmkv_directory_back_up_all_stores(
-                c_dir.as_ptr(),
-                c_backup.as_ptr(),
-                &mut count,
-            )
-        };
-        Error::from_status(status)?;
-        Ok(count)
+        self.backup_all_op(
+            backup_dir.as_ref(),
+            raw::swiftmmkv_directory_back_up_all_stores,
+        )
     }
 
     /// Overwrites store `id` with its copy in `backup_dir`, returning whether `backup_dir` held one.
     pub fn restore_store(&self, id: &str, backup_dir: impl AsRef<Path>) -> Result<bool> {
-        check_abi_version()?;
-        let c_dir = path_to_cstring(&self.path)?;
-        let c_id = to_cstring(id).ok_or(Error::InvalidString)?;
-        let c_backup = path_to_cstring(backup_dir.as_ref())?;
-        let mut restored = false;
-        let status = unsafe {
-            raw::swiftmmkv_directory_restore_store(
-                c_dir.as_ptr(),
-                c_id.as_ptr(),
-                c_backup.as_ptr(),
-                &mut restored,
-            )
-        };
-        Error::from_status(status)?;
-        Ok(restored)
+        self.backup_store_op(
+            id,
+            backup_dir.as_ref(),
+            raw::swiftmmkv_directory_restore_store,
+        )
     }
 
     /// Overwrites stores in this directory with their copies in `backup_dir`, returning the
@@ -145,19 +150,10 @@ impl Directory {
     ///
     /// On partial failure, returns [`Error::StoresNotRestored`].
     pub fn restore_all_stores(&self, backup_dir: impl AsRef<Path>) -> Result<usize> {
-        check_abi_version()?;
-        let c_dir = path_to_cstring(&self.path)?;
-        let c_backup = path_to_cstring(backup_dir.as_ref())?;
-        let mut count: usize = 0;
-        let status = unsafe {
-            raw::swiftmmkv_directory_restore_all_stores(
-                c_dir.as_ptr(),
-                c_backup.as_ptr(),
-                &mut count,
-            )
-        };
-        Error::from_status(status)?;
-        Ok(count)
+        self.backup_all_op(
+            backup_dir.as_ref(),
+            raw::swiftmmkv_directory_restore_all_stores,
+        )
     }
 }
 

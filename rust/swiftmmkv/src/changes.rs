@@ -199,31 +199,30 @@ pub(crate) extern "C" fn release_context<T>(context: *mut c_void) {
     });
 }
 
-// Coalescing Changes iterator (and optional futures_core::Stream)
+// Shared notification channel backing both `Changes` and `Values<T>`
 
-struct ChangesState {
-    pending_keys: Vec<String>,
-    pending_key_set: HashSet<String>,
-    pending_external: bool,
-    has_pending: bool,
+trait PendingBuffer {
+    type Item;
+    fn take_item(&mut self) -> Option<Self::Item>;
+}
+
+struct ChannelState<B> {
+    buffer: B,
     closed: bool,
     #[cfg(feature = "stream")]
     waker: Option<std::task::Waker>,
 }
 
-struct ChangesShared {
-    state: Mutex<ChangesState>,
+struct NotifyChannel<B> {
+    state: Mutex<ChannelState<B>>,
     condvar: Condvar,
 }
 
-impl ChangesShared {
-    fn new(closed: bool) -> Self {
+impl<B: PendingBuffer> NotifyChannel<B> {
+    fn new(buffer: B, closed: bool) -> Self {
         Self {
-            state: Mutex::new(ChangesState {
-                pending_keys: Vec::new(),
-                pending_key_set: HashSet::new(),
-                pending_external: false,
-                has_pending: false,
+            state: Mutex::new(ChannelState {
+                buffer,
                 closed,
                 #[cfg(feature = "stream")]
                 waker: None,
@@ -232,15 +231,9 @@ impl ChangesShared {
         }
     }
 
-    fn push_batch(&self, batch: ChangeBatch) {
+    fn update_and_notify(&self, f: impl FnOnce(&mut ChannelState<B>)) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        for key in batch.keys {
-            if st.pending_key_set.insert(key.clone()) {
-                st.pending_keys.push(key);
-            }
-        }
-        st.pending_external |= batch.is_external;
-        st.has_pending = true;
+        f(&mut st);
         #[cfg(feature = "stream")]
         let waker = st.waker.take();
         drop(st);
@@ -252,28 +245,113 @@ impl ChangesShared {
     }
 
     fn mark_closed(&self) {
+        self.update_and_notify(|st| st.closed = true);
+    }
+
+    fn try_next(&self) -> Option<B::Item> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.closed = true;
-        #[cfg(feature = "stream")]
-        let waker = st.waker.take();
-        drop(st);
-        self.condvar.notify_all();
-        #[cfg(feature = "stream")]
-        if let Some(w) = waker {
-            w.wake();
+        st.buffer.take_item()
+    }
+
+    fn recv_timeout(&self, timeout: Duration) -> Option<B::Item> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(item) = st.buffer.take_item() {
+                return Some(item);
+            }
+            if st.closed {
+                return None;
+            }
+            let (guard, result) = self
+                .condvar
+                .wait_timeout(st, timeout)
+                .unwrap_or_else(|e| e.into_inner());
+            st = guard;
+            if result.timed_out() {
+                return st.buffer.take_item();
+            }
         }
     }
 
-    fn take_pending(st: &mut ChangesState, store: &Store) -> Option<ChangeBatch> {
-        if !st.has_pending {
+    fn next_blocking(&self) -> Option<B::Item> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(item) = st.buffer.take_item() {
+                return Some(item);
+            }
+            if st.closed {
+                return None;
+            }
+            st = self.condvar.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    #[cfg(feature = "stream")]
+    fn poll_next(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<B::Item>> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(item) = st.buffer.take_item() {
+            return std::task::Poll::Ready(Some(item));
+        }
+        if st.closed {
+            return std::task::Poll::Ready(None);
+        }
+        st.waker = Some(cx.waker().clone());
+        std::task::Poll::Pending
+    }
+}
+
+struct PendingChanges {
+    store: Store,
+    keys: Vec<String>,
+    key_set: HashSet<String>,
+    is_external: bool,
+    has_pending: bool,
+}
+
+impl PendingChanges {
+    fn new(store: Store) -> Self {
+        Self {
+            store,
+            keys: Vec::new(),
+            key_set: HashSet::new(),
+            is_external: false,
+            has_pending: false,
+        }
+    }
+
+    fn push(&mut self, batch: ChangeBatch) {
+        for key in batch.keys {
+            if self.key_set.insert(key.clone()) {
+                self.keys.push(key);
+            }
+        }
+        self.is_external |= batch.is_external;
+        self.has_pending = true;
+    }
+}
+
+impl PendingBuffer for PendingChanges {
+    type Item = ChangeBatch;
+
+    fn take_item(&mut self) -> Option<ChangeBatch> {
+        if !self.has_pending {
             return None;
         }
-        let keys = std::mem::take(&mut st.pending_keys);
-        st.pending_key_set.clear();
-        let is_external = st.pending_external;
-        st.pending_external = false;
-        st.has_pending = false;
-        Some(ChangeBatch::new(store.clone(), keys, is_external))
+        let keys = std::mem::take(&mut self.keys);
+        self.key_set.clear();
+        let is_external = std::mem::take(&mut self.is_external);
+        self.has_pending = false;
+        Some(ChangeBatch::new(self.store.clone(), keys, is_external))
+    }
+}
+
+struct PendingValue<T>(Option<T>);
+
+impl<T> PendingBuffer for PendingValue<T> {
+    type Item = T;
+
+    fn take_item(&mut self) -> Option<T> {
+        self.0.take()
     }
 }
 
@@ -283,54 +361,37 @@ impl ChangesShared {
 /// key listed once. Iteration ends when the store is closed, and dropping `Changes` cancels its
 /// underlying subscription.
 pub struct Changes {
-    store: Store,
-    shared: Arc<ChangesShared>,
+    channel: Arc<NotifyChannel<PendingChanges>>,
     _subscription: Subscription,
 }
 
 impl Changes {
     pub(crate) fn new(store: Store) -> Self {
         let already_closed = store.is_closed();
-        let shared = Arc::new(ChangesShared::new(already_closed));
-        let shared_cb = Arc::clone(&shared);
-        let shared_rel = Arc::clone(&shared);
+        let channel = Arc::new(NotifyChannel::new(
+            PendingChanges::new(store.clone()),
+            already_closed,
+        ));
+        let ch_cb = Arc::clone(&channel);
+        let ch_rel = Arc::clone(&channel);
         let sub = store.subscribe_with_release(
-            move |batch| shared_cb.push_batch(batch),
-            move || shared_rel.mark_closed(),
+            move |batch| ch_cb.update_and_notify(|st| st.buffer.push(batch)),
+            move || ch_rel.mark_closed(),
         );
         Self {
-            store,
-            shared,
+            channel,
             _subscription: sub,
         }
     }
 
     /// Returns the next pending batch without blocking, if one is ready.
     pub fn try_next(&mut self) -> Option<ChangeBatch> {
-        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        ChangesShared::take_pending(&mut st, &self.store)
+        self.channel.try_next()
     }
 
     /// Waits up to `timeout` for the next batch, returning `None` on timeout or store close.
     pub fn recv_timeout(&mut self, timeout: Duration) -> Option<ChangeBatch> {
-        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if let Some(batch) = ChangesShared::take_pending(&mut st, &self.store) {
-                return Some(batch);
-            }
-            if st.closed {
-                return None;
-            }
-            let (guard, result) = self
-                .shared
-                .condvar
-                .wait_timeout(st, timeout)
-                .unwrap_or_else(|e| e.into_inner());
-            st = guard;
-            if result.timed_out() {
-                return ChangesShared::take_pending(&mut st, &self.store);
-            }
-        }
+        self.channel.recv_timeout(timeout)
     }
 }
 
@@ -338,20 +399,7 @@ impl Iterator for Changes {
     type Item = ChangeBatch;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if let Some(batch) = ChangesShared::take_pending(&mut st, &self.store) {
-                return Some(batch);
-            }
-            if st.closed {
-                return None;
-            }
-            st = self
-                .shared
-                .condvar
-                .wait(st)
-                .unwrap_or_else(|e| e.into_inner());
-        }
+        self.channel.next_blocking()
     }
 }
 
@@ -363,69 +411,7 @@ impl futures_core::Stream for Changes {
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(batch) = ChangesShared::take_pending(&mut st, &self.store) {
-            return std::task::Poll::Ready(Some(batch));
-        }
-        if st.closed {
-            return std::task::Poll::Ready(None);
-        }
-        st.waker = Some(cx.waker().clone());
-        std::task::Poll::Pending
-    }
-}
-
-// Latest-value Values<T> iterator (and optional futures_core::Stream)
-
-struct ValuesState<T> {
-    latest: Option<T>,
-    closed: bool,
-    #[cfg(feature = "stream")]
-    waker: Option<std::task::Waker>,
-}
-
-struct ValuesShared<T> {
-    state: Mutex<ValuesState<T>>,
-    condvar: Condvar,
-}
-
-impl<T> ValuesShared<T> {
-    fn new(initial: Option<T>, closed: bool) -> Self {
-        Self {
-            state: Mutex::new(ValuesState {
-                latest: initial,
-                closed,
-                #[cfg(feature = "stream")]
-                waker: None,
-            }),
-            condvar: Condvar::new(),
-        }
-    }
-
-    fn push(&self, value: T) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.latest = Some(value);
-        #[cfg(feature = "stream")]
-        let waker = st.waker.take();
-        drop(st);
-        self.condvar.notify_all();
-        #[cfg(feature = "stream")]
-        if let Some(w) = waker {
-            w.wake();
-        }
-    }
-
-    fn mark_closed(&self) {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.closed = true;
-        #[cfg(feature = "stream")]
-        let waker = st.waker.take();
-        drop(st);
-        self.condvar.notify_all();
-        #[cfg(feature = "stream")]
-        if let Some(w) = waker {
-            w.wake();
-        }
+        self.channel.poll_next(cx)
     }
 }
 
@@ -436,7 +422,7 @@ impl<T> ValuesShared<T> {
 /// value. Iteration ends when the store is closed, and dropping `Values` cancels its underlying
 /// subscription.
 pub struct Values<T> {
-    shared: Arc<ValuesShared<T>>,
+    channel: Arc<NotifyChannel<PendingValue<T>>>,
     _subscription: Subscription,
 }
 
@@ -446,56 +432,35 @@ impl<T: Send + 'static> Values<T> {
         R: Fn(&Store) -> T + Send + Sync + 'static,
     {
         let already_closed = store.is_closed();
-        let initial = if !already_closed && !store.is_suspended() {
-            Some(read(store))
-        } else {
-            None
-        };
-        let shared = Arc::new(ValuesShared::new(initial, already_closed));
-        let shared_cb = Arc::clone(&shared);
-        let shared_rel = Arc::clone(&shared);
+        let initial = (!already_closed && !store.is_suspended()).then(|| read(store));
+        let channel = Arc::new(NotifyChannel::new(PendingValue(initial), already_closed));
+        let ch_cb = Arc::clone(&channel);
+        let ch_rel = Arc::clone(&channel);
         let sub = store.subscribe_key_with_release(
             key,
             move |batch| {
                 let s = batch.store();
                 if !s.is_closed() && !s.is_suspended() {
-                    shared_cb.push(read(s));
+                    let val = read(s);
+                    ch_cb.update_and_notify(|st| st.buffer.0 = Some(val));
                 }
             },
-            move || shared_rel.mark_closed(),
+            move || ch_rel.mark_closed(),
         );
         Self {
-            shared,
+            channel,
             _subscription: sub,
         }
     }
 
     /// Returns the newest pending value without blocking, if one is ready.
     pub fn try_next(&mut self) -> Option<T> {
-        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.latest.take()
+        self.channel.try_next()
     }
 
     /// Waits up to `timeout` for the next value, returning `None` on timeout or store close.
     pub fn recv_timeout(&mut self, timeout: Duration) -> Option<T> {
-        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if let Some(val) = st.latest.take() {
-                return Some(val);
-            }
-            if st.closed {
-                return None;
-            }
-            let (guard, result) = self
-                .shared
-                .condvar
-                .wait_timeout(st, timeout)
-                .unwrap_or_else(|e| e.into_inner());
-            st = guard;
-            if result.timed_out() {
-                return st.latest.take();
-            }
-        }
+        self.channel.recv_timeout(timeout)
     }
 }
 
@@ -503,20 +468,7 @@ impl<T> Iterator for Values<T> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if let Some(val) = st.latest.take() {
-                return Some(val);
-            }
-            if st.closed {
-                return None;
-            }
-            st = self
-                .shared
-                .condvar
-                .wait(st)
-                .unwrap_or_else(|e| e.into_inner());
-        }
+        self.channel.next_blocking()
     }
 }
 
@@ -528,14 +480,6 @@ impl<T: Unpin> futures_core::Stream for Values<T> {
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(val) = st.latest.take() {
-            return std::task::Poll::Ready(Some(val));
-        }
-        if st.closed {
-            return std::task::Poll::Ready(None);
-        }
-        st.waker = Some(cx.waker().clone());
-        std::task::Poll::Pending
+        self.channel.poll_next(cx)
     }
 }

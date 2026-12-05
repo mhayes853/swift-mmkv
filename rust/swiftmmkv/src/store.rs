@@ -19,7 +19,8 @@ use crate::converter::Converter;
 use crate::error::{Error, Result};
 use crate::expiry::Expiry;
 use crate::ffi_util::{
-    check_abi_version, pack_strings, path_to_cstring, read_packed_strings_buffer, to_cstring,
+    bytes_ptr, check_abi_version, path_to_cstring, prefix_and_separator,
+    read_packed_strings_buffer, to_cstring,
 };
 use crate::key::{AsKeyName, ObservableKey, ReadableKey, UpdatableKey, WritableKey};
 use crate::value::{ReadValue, ValueReader, ValueWriter, WriteValue};
@@ -47,8 +48,7 @@ thread_local! {
 
 fn increment_lock_depth(id: &StoreIdentity) {
     LOCKED_STORES.with(|map| {
-        let mut map = map.borrow_mut();
-        *map.entry(id.clone()).or_insert(0) += 1;
+        *map.borrow_mut().entry(id.clone()).or_insert(0) += 1;
     });
 }
 
@@ -95,14 +95,12 @@ impl Drop for StoreInner {
         // Release any detached C subscription handles before destroying the store handle.
         let subs = self
             .detached_subscriptions
-            .lock()
+            .get_mut()
             .unwrap_or_else(|e| e.into_inner());
         for &sub in subs.iter() {
             // SAFETY: Each detached subscription pointer was validly allocated and never cancelled.
             unsafe { raw::swiftmmkv_subscription_cancel(sub) };
         }
-        drop(subs);
-
         // SAFETY: `self.ptr` is uniquely owned by this `StoreInner` and has not been destroyed.
         unsafe { raw::swiftmmkv_store_destroy(self.ptr.as_ptr()) };
     }
@@ -156,8 +154,7 @@ impl Store {
 
     /// Opens a single-process store in a fresh temporary directory.
     pub fn open_temporary() -> Result<Self> {
-        let config = Config::temporary();
-        Self::open(&config)
+        Self::open(&Config::temporary())
     }
 
     #[inline]
@@ -218,8 +215,7 @@ impl Store {
             dst.clear();
             return None;
         };
-        let reader = ValueReader::new(self.as_raw(), &c_key);
-        reader.bytes_into(dst)
+        ValueReader::new(self.as_raw(), &c_key).bytes_into(dst)
     }
 
     /// Atomically reads `key`, passes `Option<V>` to `f`, and writes back `Some(v)` or removes
@@ -293,8 +289,7 @@ impl Store {
         let Some(c_key) = to_cstring(key) else {
             return Ok(None);
         };
-        let reader = ValueReader::new(self.as_raw(), &c_key);
-        converter.read(&reader)
+        converter.read(&ValueReader::new(self.as_raw(), &c_key))
     }
 
     /// Atomically reads, transforms, and writes back a converted value under one exclusive lock.
@@ -425,15 +420,8 @@ impl Store {
     }
 
     fn keys_under_inner(&self, prefix: &str, separator: Option<&str>) -> HashSet<String> {
-        let Some(c_prefix) = to_cstring(prefix) else {
+        let Some((c_prefix, c_sep)) = prefix_and_separator(prefix, separator) else {
             return HashSet::new();
-        };
-        let c_sep = match separator {
-            Some(sep) => match to_cstring(sep) {
-                Some(s) => Some(s),
-                None => return HashSet::new(),
-            },
-            None => None,
         };
         let sep_ptr = c_sep.as_ref().map_or(ptr::null(), |s| s.as_ptr());
         read_packed_strings_buffer(|buf, cap, out_size, out_count| {
@@ -469,20 +457,17 @@ impl Store {
     ///
     /// Keys containing an interior NUL byte are skipped.
     pub fn remove_many<S: AsRef<str>>(&self, keys: impl IntoIterator<Item = S>) {
-        let filtered: Vec<String> = keys
-            .into_iter()
-            .filter(|s| !s.as_ref().as_bytes().contains(&0))
-            .map(|s| s.as_ref().to_string())
-            .collect();
-        let Some(packed) = pack_strings(&filtered) else {
-            return;
+        let mut packed = Vec::new();
+        for key in keys {
+            let bytes = key.as_ref().as_bytes();
+            if !bytes.contains(&0) {
+                packed.extend_from_slice(bytes);
+                packed.push(0);
+            }
+        }
+        unsafe {
+            raw::swiftmmkv_store_remove_many(self.as_raw(), bytes_ptr(&packed), packed.len())
         };
-        let ptr = if packed.is_empty() {
-            ptr::null()
-        } else {
-            packed.as_ptr().cast()
-        };
-        unsafe { raw::swiftmmkv_store_remove_many(self.as_raw(), ptr, packed.len()) };
     }
 
     /// Removes `prefix` and every key under it separated by `"."`.
@@ -496,15 +481,8 @@ impl Store {
     }
 
     fn remove_under_inner(&self, prefix: &str, separator: Option<&str>) {
-        let Some(c_prefix) = to_cstring(prefix) else {
+        let Some((c_prefix, c_sep)) = prefix_and_separator(prefix, separator) else {
             return;
-        };
-        let c_sep = match separator {
-            Some(sep) => match to_cstring(sep) {
-                Some(s) => Some(s),
-                None => return,
-            },
-            None => None,
         };
         let sep_ptr = c_sep.as_ref().map_or(ptr::null(), |s| s.as_ptr());
         unsafe { raw::swiftmmkv_store_remove_under(self.as_raw(), c_prefix.as_ptr(), sep_ptr) };
@@ -536,8 +514,7 @@ impl Store {
     /// outermost guard unlocks.
     pub fn lock(&self) -> Option<ExclusiveGuard<'_>> {
         // SAFETY: `self.as_raw()` is valid.
-        let acquired = unsafe { raw::swiftmmkv_store_lock_exclusive(self.as_raw()) };
-        if !acquired {
+        if !unsafe { raw::swiftmmkv_store_lock_exclusive(self.as_raw()) } {
             return None;
         }
         increment_lock_depth(&self.inner.identity);
@@ -565,7 +542,7 @@ impl Store {
         &self,
         on_change: impl Fn(ChangeBatch) + Send + Sync + 'static,
     ) -> Subscription {
-        self.subscribe_raw(None, None, on_change, None)
+        self.subscribe_filtered(SubscriptionFilter::All, on_change, None)
     }
 
     /// Subscribes to operations that may have changed `key` (including external changes).
@@ -576,7 +553,7 @@ impl Store {
         key: impl AsKeyName,
         on_change: impl Fn(ChangeBatch) + Send + Sync + 'static,
     ) -> Subscription {
-        self.subscribe_raw(Some(key.as_key_name()), None, on_change, None)
+        self.subscribe_filtered(SubscriptionFilter::Key(key.as_key_name()), on_change, None)
     }
 
     /// Subscribes to operations that may have changed `prefix` or any key under it separated by
@@ -586,7 +563,7 @@ impl Store {
         prefix: &str,
         on_change: impl Fn(ChangeBatch) + Send + Sync + 'static,
     ) -> Subscription {
-        self.subscribe_raw(None, Some((prefix, None)), on_change, None)
+        self.subscribe_filtered(SubscriptionFilter::Under(prefix, None), on_change, None)
     }
 
     /// Like [`Store::subscribe_under`], with a custom `separator`.
@@ -596,7 +573,11 @@ impl Store {
         separator: &str,
         on_change: impl Fn(ChangeBatch) + Send + Sync + 'static,
     ) -> Subscription {
-        self.subscribe_raw(None, Some((prefix, Some(separator))), on_change, None)
+        self.subscribe_filtered(
+            SubscriptionFilter::Under(prefix, Some(separator)),
+            on_change,
+            None,
+        )
     }
 
     /// Subscribes to `key` as type `V`, invoking `f` immediately with the current value (unless
@@ -630,18 +611,16 @@ impl Store {
         R: Fn(&Store) -> T + Send + Sync + 'static,
         F: Fn(T) + Send + Sync + 'static,
     {
-        let read = Arc::new(read);
-        let f = Arc::new(f);
-        let read_cb = Arc::clone(&read);
-        let f_cb = Arc::clone(&f);
+        let pair = Arc::new((read, f));
+        let pair_cb = Arc::clone(&pair);
         let sub = self.subscribe_key(key, move |batch| {
             let s = batch.store();
             if !s.is_closed() && !s.is_suspended() {
-                f_cb(read_cb(s));
+                (pair_cb.1)((pair_cb.0)(s));
             }
         });
         if !self.is_closed() && !self.is_suspended() {
-            f(read(self));
+            (pair.1)((pair.0)(self));
         }
         sub
     }
@@ -685,7 +664,11 @@ impl Store {
         on_change: impl Fn(ChangeBatch) + Send + Sync + 'static,
         on_release: impl FnOnce() + Send + 'static,
     ) -> Subscription {
-        self.subscribe_raw(None, None, on_change, Some(Box::new(on_release)))
+        self.subscribe_filtered(
+            SubscriptionFilter::All,
+            on_change,
+            Some(Box::new(on_release)),
+        )
     }
 
     pub(crate) fn subscribe_key_with_release(
@@ -694,72 +677,67 @@ impl Store {
         on_change: impl Fn(ChangeBatch) + Send + Sync + 'static,
         on_release: impl FnOnce() + Send + 'static,
     ) -> Subscription {
-        self.subscribe_raw(Some(key), None, on_change, Some(Box::new(on_release)))
+        self.subscribe_filtered(
+            SubscriptionFilter::Key(key),
+            on_change,
+            Some(Box::new(on_release)),
+        )
     }
 
-    fn subscribe_raw(
+    fn subscribe_filtered(
         &self,
-        key: Option<&str>,
-        under: Option<(&str, Option<&str>)>,
+        filter: SubscriptionFilter<'_>,
         on_change: impl Fn(ChangeBatch) + Send + Sync + 'static,
         on_release: Option<Box<dyn FnOnce() + Send>>,
     ) -> Subscription {
+        // Validate C strings before heap-allocating the callback context so invalid inputs
+        // (containing interior NULs) return an inert subscription with no rollback needed.
+        let prepared = match filter {
+            SubscriptionFilter::All => PreparedFilter::All,
+            SubscriptionFilter::Key(k) => match to_cstring(k) {
+                Some(c_key) => PreparedFilter::Key(c_key),
+                None => return Subscription::new(ptr::null_mut(), Some(Arc::clone(&self.inner))),
+            },
+            SubscriptionFilter::Under(prefix, sep) => match prefix_and_separator(prefix, sep) {
+                Some((c_prefix, c_sep)) => PreparedFilter::Under(c_prefix, c_sep),
+                None => return Subscription::new(ptr::null_mut(), Some(Arc::clone(&self.inner))),
+            },
+        };
+
         let ctx = Box::new(ChangeCallbackContext {
             store: self.clone(),
             callback: Box::new(on_change),
             on_release,
         });
         let raw_ctx = Box::into_raw(ctx).cast::<c_void>();
+        let release =
+            Some(release_context::<ChangeCallbackContext> as raw::swiftmmkv_context_release);
 
-        let sub_ptr = if let Some(k) = key {
-            let Some(c_key) = to_cstring(k) else {
-                // Key contains NUL and can never match; drop context cleanly and return inert sub.
-                release_context::<ChangeCallbackContext>(raw_ctx);
-                return Subscription::new(ptr::null_mut(), Some(Arc::clone(&self.inner)));
-            };
-            unsafe {
+        let sub_ptr = match prepared {
+            PreparedFilter::All => unsafe {
+                raw::swiftmmkv_store_subscribe(self.as_raw(), raw_ctx, change_trampoline, release)
+            },
+            PreparedFilter::Key(c_key) => unsafe {
                 raw::swiftmmkv_store_subscribe_key(
                     self.as_raw(),
                     c_key.as_ptr(),
                     raw_ctx,
                     change_trampoline,
-                    Some(release_context::<ChangeCallbackContext>),
+                    release,
                 )
-            }
-        } else if let Some((prefix, separator)) = under {
-            let Some(c_prefix) = to_cstring(prefix) else {
-                release_context::<ChangeCallbackContext>(raw_ctx);
-                return Subscription::new(ptr::null_mut(), Some(Arc::clone(&self.inner)));
-            };
-            let c_sep = match separator {
-                Some(sep) => match to_cstring(sep) {
-                    Some(s) => Some(s),
-                    None => {
-                        release_context::<ChangeCallbackContext>(raw_ctx);
-                        return Subscription::new(ptr::null_mut(), Some(Arc::clone(&self.inner)));
-                    }
-                },
-                None => None,
-            };
-            let sep_ptr = c_sep.as_ref().map_or(ptr::null(), |s| s.as_ptr());
-            unsafe {
-                raw::swiftmmkv_store_subscribe_under(
-                    self.as_raw(),
-                    c_prefix.as_ptr(),
-                    sep_ptr,
-                    raw_ctx,
-                    change_trampoline,
-                    Some(release_context::<ChangeCallbackContext>),
-                )
-            }
-        } else {
-            unsafe {
-                raw::swiftmmkv_store_subscribe(
-                    self.as_raw(),
-                    raw_ctx,
-                    change_trampoline,
-                    Some(release_context::<ChangeCallbackContext>),
-                )
+            },
+            PreparedFilter::Under(c_prefix, c_sep) => {
+                let sep_ptr = c_sep.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+                unsafe {
+                    raw::swiftmmkv_store_subscribe_under(
+                        self.as_raw(),
+                        c_prefix.as_ptr(),
+                        sep_ptr,
+                        raw_ctx,
+                        change_trampoline,
+                        release,
+                    )
+                }
             }
         };
 
@@ -850,22 +828,21 @@ impl Store {
 
     /// Rewrites the store's file without per-key expiries (dropping already-expired keys).
     pub fn disable_expiry(&self) -> Result<()> {
-        let status = unsafe { raw::swiftmmkv_store_disable_expiry(self.as_raw()) };
-        Error::from_status(status)
+        Error::from_status(unsafe { raw::swiftmmkv_store_disable_expiry(self.as_raw()) })
     }
 
     /// Re-encrypts the store with `encryption`, or decrypts it with [`Encryption::None`].
     pub fn rekey(&self, encryption: &Encryption) -> Result<()> {
         let (kind, ptr, len) = encryption.to_raw_parts();
-        let status = unsafe { raw::swiftmmkv_store_rekey(self.as_raw(), kind, ptr, len) };
-        Error::from_status(status)
+        Error::from_status(unsafe { raw::swiftmmkv_store_rekey(self.as_raw(), kind, ptr, len) })
     }
 
     /// Copies the store's files into `backup_dir`, replacing any existing copy there.
     pub fn back_up(&self, backup_dir: impl AsRef<Path>) -> Result<()> {
         let c_backup = path_to_cstring(backup_dir.as_ref())?;
-        let status = unsafe { raw::swiftmmkv_store_back_up(self.as_raw(), c_backup.as_ptr()) };
-        Error::from_status(status)
+        Error::from_status(unsafe {
+            raw::swiftmmkv_store_back_up(self.as_raw(), c_backup.as_ptr())
+        })
     }
 
     /// Replaces the store's contents with its copy in `backup_dir`.
@@ -881,6 +858,18 @@ impl Store {
         Error::from_status(status)?;
         Ok(restored)
     }
+}
+
+enum SubscriptionFilter<'a> {
+    All,
+    Key(&'a str),
+    Under(&'a str, Option<&'a str>),
+}
+
+enum PreparedFilter {
+    All,
+    Key(std::ffi::CString),
+    Under(std::ffi::CString, Option<std::ffi::CString>),
 }
 
 /// RAII guard holding exclusive access to a [`Store`] on the current OS thread.
@@ -904,14 +893,17 @@ impl<'a> ExclusiveGuard<'a> {
     /// Explicitly releases the exclusive lock, returning [`Error::LockThreadMismatch`] if
     /// `swiftmmkv_store_unlock_exclusive` reported that this thread did not hold it.
     pub fn unlock(mut self) -> Result<()> {
-        self.unlocked = true;
-        decrement_lock_depth(&self.store.inner.identity);
-        // SAFETY: `self.store` is valid for `'a`.
-        let released = unsafe { raw::swiftmmkv_store_unlock_exclusive(self.store.as_raw()) };
-        if !released {
+        if !self.release_inner() {
             return Err(Error::LockThreadMismatch);
         }
         Ok(())
+    }
+
+    fn release_inner(&mut self) -> bool {
+        self.unlocked = true;
+        decrement_lock_depth(&self.store.inner.identity);
+        // SAFETY: `self.store` is valid for `'a`.
+        unsafe { raw::swiftmmkv_store_unlock_exclusive(self.store.as_raw()) }
     }
 }
 
@@ -925,14 +917,8 @@ impl Deref for ExclusiveGuard<'_> {
 
 impl Drop for ExclusiveGuard<'_> {
     fn drop(&mut self) {
-        if !self.unlocked {
-            self.unlocked = true;
-            decrement_lock_depth(&self.store.inner.identity);
-            // SAFETY: `self.store` is valid for `'a`.
-            let released = unsafe { raw::swiftmmkv_store_unlock_exclusive(self.store.as_raw()) };
-            if !released && !std::thread::panicking() {
-                panic!("{}", Error::LockThreadMismatch);
-            }
+        if !self.unlocked && !self.release_inner() && !std::thread::panicking() {
+            panic!("{}", Error::LockThreadMismatch);
         }
     }
 }

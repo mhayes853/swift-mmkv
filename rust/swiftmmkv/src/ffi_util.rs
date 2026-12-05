@@ -1,6 +1,7 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
+use std::ptr;
 use std::sync::OnceLock;
 
 use swiftmmkv_sys as raw;
@@ -39,10 +40,34 @@ pub(crate) fn to_cstring(s: &str) -> Option<CString> {
     CString::new(s).ok()
 }
 
+/// Converts a `(prefix, Option<separator>)` pair into C strings, returning `None` if either
+/// contains an interior NUL byte.
+pub(crate) fn prefix_and_separator(
+    prefix: &str,
+    separator: Option<&str>,
+) -> Option<(CString, Option<CString>)> {
+    let c_prefix = to_cstring(prefix)?;
+    let c_sep = match separator {
+        Some(sep) => Some(to_cstring(sep)?),
+        None => None,
+    };
+    Some((c_prefix, c_sep))
+}
+
 /// Converts a [`Path`] to a NUL-terminated UTF-8 [`CString`].
 pub(crate) fn path_to_cstring(path: &Path) -> Result<CString> {
     let s = path.to_str().ok_or(Error::InvalidString)?;
     CString::new(s).map_err(|_| Error::InvalidString)
+}
+
+/// Returns `NULL` for an empty byte slice, or its data pointer otherwise.
+#[inline]
+pub(crate) fn bytes_ptr<T>(bytes: &[u8]) -> *const T {
+    if bytes.is_empty() {
+        ptr::null()
+    } else {
+        bytes.as_ptr().cast()
+    }
 }
 
 /// Packs an iterator of strings into MMKV's NUL-terminated packed list format.
@@ -80,8 +105,7 @@ where
     let mut buf = vec![0u8; 256];
     loop {
         let mut out_len: usize = 0;
-        let found = call(buf.as_mut_ptr().cast(), buf.len(), &mut out_len);
-        if !found {
+        if !call(buf.as_mut_ptr().cast(), buf.len(), &mut out_len) {
             return None;
         }
         // Per swiftmmkv.h: `out_length` excludes the NUL terminator, so the string was copied
@@ -105,8 +129,7 @@ where
     dst.resize(dst.capacity(), 0);
     loop {
         let mut out_count: usize = 0;
-        let found = call(dst.as_mut_ptr().cast(), dst.len(), &mut out_count);
-        if !found {
+        if !call(dst.as_mut_ptr().cast(), dst.len(), &mut out_count) {
             dst.clear();
             return None;
         }
@@ -129,13 +152,12 @@ where
     loop {
         let mut out_size: usize = 0;
         let mut out_count: usize = 0;
-        let found = call(
+        if !call(
             buf.as_mut_ptr().cast(),
             buf.len(),
             &mut out_size,
             &mut out_count,
-        );
-        if !found {
+        ) {
             return None;
         }
         // Per swiftmmkv.h: list was copied if and only if `out_size <= capacity`.

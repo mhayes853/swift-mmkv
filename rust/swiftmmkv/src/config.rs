@@ -6,7 +6,9 @@ use swiftmmkv_sys as raw;
 
 use crate::error::Result;
 use crate::expiry::Expiry;
-use crate::ffi_util::{assert_abi_version, path_to_cstring, read_string_buffer, to_cstring};
+use crate::ffi_util::{
+    assert_abi_version, bytes_ptr, path_to_cstring, read_string_buffer, to_cstring,
+};
 
 /// Whether anything other than this copy of MMKV may have a store's files open.
 ///
@@ -56,22 +58,8 @@ impl Encryption {
     ) -> (raw::swiftmmkv_encryption, *const std::ffi::c_void, usize) {
         match self {
             Self::None => (raw::SWIFTMMKV_ENCRYPTION_NONE, ptr::null(), 0),
-            Self::Aes128(key) => {
-                let ptr = if key.is_empty() {
-                    ptr::null()
-                } else {
-                    key.as_ptr().cast()
-                };
-                (raw::SWIFTMMKV_ENCRYPTION_AES128, ptr, key.len())
-            }
-            Self::Aes256(key) => {
-                let ptr = if key.is_empty() {
-                    ptr::null()
-                } else {
-                    key.as_ptr().cast()
-                };
-                (raw::SWIFTMMKV_ENCRYPTION_AES256, ptr, key.len())
-            }
+            Self::Aes128(key) => (raw::SWIFTMMKV_ENCRYPTION_AES128, bytes_ptr(key), key.len()),
+            Self::Aes256(key) => (raw::SWIFTMMKV_ENCRYPTION_AES256, bytes_ptr(key), key.len()),
         }
     }
 }

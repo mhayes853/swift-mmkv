@@ -61,6 +61,13 @@ pub trait ObservableKey: AsKeyName {
     fn values_in(&self, store: &Store) -> Values<Self::Item>;
 }
 
+fn debug_key<T>(f: &mut fmt::Formatter<'_>, label: &str, name: &str) -> fmt::Result {
+    f.debug_struct(label)
+        .field("name", &name)
+        .field("type", &std::any::type_name::<T>())
+        .finish()
+}
+
 /// A typed key pairing a key name with the value type `T`.
 ///
 /// Can be declared as a `const` item with [`Key::new`] or built dynamically with [`Key::owned`].
@@ -117,13 +124,11 @@ impl<T> std::hash::Hash for Key<T> {
 
 impl<T> fmt::Debug for Key<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Key")
-            .field("name", &self.name)
-            .field("type", &std::any::type_name::<T>())
-            .finish()
+        debug_key::<T>(f, "Key", &self.name)
     }
 }
 
+#[derive(Clone)]
 enum DefaultSource<T> {
     Value(T),
     Fn(fn() -> T),
@@ -136,16 +141,10 @@ impl<T: Clone> DefaultSource<T> {
             Self::Fn(f) => f(),
         }
     }
-
-    fn clone_source(&self) -> Self {
-        match self {
-            Self::Value(v) => Self::Value(v.clone()),
-            Self::Fn(f) => Self::Fn(*f),
-        }
-    }
 }
 
 /// A typed key that returns a default value instead of `None` when the key is missing.
+#[derive(Clone)]
 pub struct DefaultKey<T> {
     name: Cow<'static, str>,
     default: DefaultSource<T>,
@@ -199,21 +198,9 @@ impl<T> DefaultKey<T> {
     }
 }
 
-impl<T: Clone> Clone for DefaultKey<T> {
-    fn clone(&self) -> Self {
-        Self {
-            name: self.name.clone(),
-            default: self.default.clone_source(),
-        }
-    }
-}
-
 impl<T> fmt::Debug for DefaultKey<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DefaultKey")
-            .field("name", &self.name)
-            .field("type", &std::any::type_name::<T>())
-            .finish()
+        debug_key::<T>(f, "DefaultKey", &self.name)
     }
 }
 
@@ -266,16 +253,14 @@ impl<T, C: Clone> Clone for ConvertedKey<T, C> {
 
 impl<T, C> fmt::Debug for ConvertedKey<T, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ConvertedKey")
-            .field("name", &self.name)
-            .field("type", &std::any::type_name::<T>())
-            .finish()
+        debug_key::<T>(f, "ConvertedKey", &self.name)
     }
 }
 
 /// A typed key for values serialized through a [`Converter`], with a default when the key is missing.
 ///
 /// A decode failure on a present key is still returned as `Err`.
+#[derive(Clone)]
 pub struct DefaultConvertedKey<T, C> {
     name: Cow<'static, str>,
     converter: C,
@@ -338,22 +323,9 @@ impl<T, C> DefaultConvertedKey<T, C> {
     }
 }
 
-impl<T: Clone, C: Clone> Clone for DefaultConvertedKey<T, C> {
-    fn clone(&self) -> Self {
-        Self {
-            name: self.name.clone(),
-            converter: self.converter.clone(),
-            default: self.default.clone_source(),
-        }
-    }
-}
-
 impl<T, C> fmt::Debug for DefaultConvertedKey<T, C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DefaultConvertedKey")
-            .field("name", &self.name)
-            .field("type", &std::any::type_name::<T>())
-            .finish()
+        debug_key::<T>(f, "DefaultConvertedKey", &self.name)
     }
 }
 
@@ -361,28 +333,23 @@ mod private {
     use super::*;
 
     pub trait Sealed {}
+    impl<T: Sealed + ?Sized> Sealed for &T {}
     impl Sealed for str {}
-    impl Sealed for &str {}
     impl Sealed for String {}
-    impl Sealed for &String {}
     impl<T> Sealed for Key<T> {}
-    impl<T> Sealed for &Key<T> {}
     impl<T> Sealed for DefaultKey<T> {}
-    impl<T> Sealed for &DefaultKey<T> {}
     impl<T, C> Sealed for ConvertedKey<T, C> {}
-    impl<T, C> Sealed for &ConvertedKey<T, C> {}
     impl<T, C> Sealed for DefaultConvertedKey<T, C> {}
-    impl<T, C> Sealed for &DefaultConvertedKey<T, C> {}
 }
 
 // AsKeyName implementations
 
-impl AsKeyName for str {
+impl<T: AsKeyName + ?Sized> AsKeyName for &T {
     fn as_key_name(&self) -> &str {
-        self
+        (**self).as_key_name()
     }
 }
-impl AsKeyName for &str {
+impl AsKeyName for str {
     fn as_key_name(&self) -> &str {
         self
     }
@@ -392,17 +359,7 @@ impl AsKeyName for String {
         self
     }
 }
-impl AsKeyName for &String {
-    fn as_key_name(&self) -> &str {
-        self
-    }
-}
 impl<T> AsKeyName for Key<T> {
-    fn as_key_name(&self) -> &str {
-        self.name()
-    }
-}
-impl<T> AsKeyName for &Key<T> {
     fn as_key_name(&self) -> &str {
         self.name()
     }
@@ -412,17 +369,7 @@ impl<T> AsKeyName for DefaultKey<T> {
         self.name()
     }
 }
-impl<T> AsKeyName for &DefaultKey<T> {
-    fn as_key_name(&self) -> &str {
-        self.name()
-    }
-}
 impl<T, C> AsKeyName for ConvertedKey<T, C> {
-    fn as_key_name(&self) -> &str {
-        self.name()
-    }
-}
-impl<T, C> AsKeyName for &ConvertedKey<T, C> {
     fn as_key_name(&self) -> &str {
         self.name()
     }
@@ -432,25 +379,11 @@ impl<T, C> AsKeyName for DefaultConvertedKey<T, C> {
         self.name()
     }
 }
-impl<T, C> AsKeyName for &DefaultConvertedKey<T, C> {
-    fn as_key_name(&self) -> &str {
-        self.name()
-    }
-}
 
-// KeyWrite<T> implementations (note: KeyWrite is not sealed on user T so user Value types work!)
 mod key_write_seal {
     pub trait KeyWriteSealed<T> {}
     impl<T: crate::value::WriteValue> KeyWriteSealed<T> for T {}
     impl<T: crate::value::WriteValue> KeyWriteSealed<T> for &T {}
-    impl KeyWriteSealed<String> for &str {}
-    impl KeyWriteSealed<Vec<u8>> for &[u8] {}
-    impl<const N: usize> KeyWriteSealed<Vec<u8>> for [u8; N] {}
-    impl<const N: usize> KeyWriteSealed<Vec<u8>> for &[u8; N] {}
-    impl KeyWriteSealed<Vec<String>> for &[&str] {}
-    impl<const N: usize> KeyWriteSealed<Vec<String>> for [&str; N] {}
-    impl<const N: usize> KeyWriteSealed<Vec<String>> for &[&str; N] {}
-    impl KeyWriteSealed<Vec<String>> for &[String] {}
 }
 
 /// Trait for values accepted by [`Store::set_key`] for a [`Key<T>`] or [`DefaultKey<T>`].
@@ -472,45 +405,30 @@ impl<T: WriteValue> IntoKeyWrite<T> for &T {
         (**self).write(writer)
     }
 }
-impl IntoKeyWrite<String> for &str {
-    fn write_value(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_str(self)
-    }
+
+macro_rules! impl_borrowed_key_write {
+    ($(($($gen:tt)*) $input:ty => $target:ty : |$self_id:ident, $w:ident| $body:expr),* $(,)?) => {
+        $(
+            impl<$($gen)*> key_write_seal::KeyWriteSealed<$target> for $input {}
+            impl<$($gen)*> IntoKeyWrite<$target> for $input {
+                fn write_value(&self, $w: &mut ValueWriter<'_>) -> bool {
+                    let $self_id = self;
+                    $body
+                }
+            }
+        )*
+    };
 }
-impl IntoKeyWrite<Vec<u8>> for &[u8] {
-    fn write_value(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_bytes(self)
-    }
-}
-impl<const N: usize> IntoKeyWrite<Vec<u8>> for [u8; N] {
-    fn write_value(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_bytes(self)
-    }
-}
-impl<const N: usize> IntoKeyWrite<Vec<u8>> for &[u8; N] {
-    fn write_value(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_bytes(*self)
-    }
-}
-impl IntoKeyWrite<Vec<String>> for &[&str] {
-    fn write_value(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_strings(*self)
-    }
-}
-impl<const N: usize> IntoKeyWrite<Vec<String>> for [&str; N] {
-    fn write_value(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_strings(self)
-    }
-}
-impl<const N: usize> IntoKeyWrite<Vec<String>> for &[&str; N] {
-    fn write_value(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_strings(*self)
-    }
-}
-impl IntoKeyWrite<Vec<String>> for &[String] {
-    fn write_value(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_strings(*self)
-    }
+
+impl_borrowed_key_write! {
+    () &str => String : |v, w| w.set_str(v),
+    () &[u8] => Vec<u8> : |v, w| w.set_bytes(v),
+    (const N: usize) [u8; N] => Vec<u8> : |v, w| w.set_bytes(v),
+    (const N: usize) &[u8; N] => Vec<u8> : |v, w| w.set_bytes(*v),
+    () &[&str] => Vec<String> : |v, w| w.set_strings(*v),
+    (const N: usize) [&str; N] => Vec<String> : |v, w| w.set_strings(v),
+    (const N: usize) &[&str; N] => Vec<String> : |v, w| w.set_strings(*v),
+    () &[String] => Vec<String> : |v, w| w.set_strings(*v),
 }
 
 // ReadableKey implementations
@@ -596,8 +514,7 @@ impl<T: ReadValue + WriteValue> UpdatableKey for Key<T> {
     where
         F: FnOnce(&mut Self::State),
     {
-        store.update_with_expiry::<T>(self.name(), expiry, |cur| {
-            let mut val = cur;
+        store.update_with_expiry::<T>(self.name(), expiry, |mut val| {
             f(&mut val);
             val
         })
@@ -629,8 +546,7 @@ impl<T, C: Converter<T>> UpdatableKey for ConvertedKey<T, C> {
     where
         F: FnOnce(&mut Self::State),
     {
-        store.update_converted_with_expiry(self.name(), &self.converter, expiry, |cur| {
-            let mut val = cur;
+        store.update_converted_with_expiry(self.name(), &self.converter, expiry, |mut val| {
             f(&mut val);
             val
         })
@@ -656,78 +572,63 @@ impl<T: Clone, C: Converter<T>> UpdatableKey for DefaultConvertedKey<T, C> {
 
 // ObservableKey implementations
 
-impl<T: ReadValue + Send + 'static> ObservableKey for Key<T> {
-    type Item = Option<T>;
-
-    fn observe_in<F>(&self, store: &Store, f: F) -> Subscription
-    where
-        F: Fn(Self::Item) + Send + Sync + 'static,
-    {
-        store.observe::<T>(self.name(), f)
-    }
-
-    fn values_in(&self, store: &Store) -> Values<Self::Item> {
-        store.values::<T>(self.name())
-    }
-}
-
-impl<T: ReadValue + Clone + Send + Sync + 'static> ObservableKey for DefaultKey<T> {
-    type Item = T;
-
-    fn observe_in<F>(&self, store: &Store, f: F) -> Subscription
-    where
-        F: Fn(Self::Item) + Send + Sync + 'static,
-    {
-        let key = self.clone();
-        store.observe_with(self.name(), move |s| s.get_key(&key), f)
-    }
-
-    fn values_in(&self, store: &Store) -> Values<Self::Item> {
-        let key = self.clone();
-        store.values_with(self.name(), move |s| s.get_key(&key))
-    }
-}
-
-impl<T, C> ObservableKey for ConvertedKey<T, C>
+fn observe_readable<K>(
+    key: &K,
+    store: &Store,
+    f: impl Fn(K::Output) + Send + Sync + 'static,
+) -> Subscription
 where
-    T: Send + 'static,
-    C: Converter<T> + Clone + Send + Sync + 'static,
-    C::Error: Send + 'static,
+    K: ReadableKey + Clone + Send + Sync + 'static,
+    K::Output: Send + 'static,
 {
-    type Item = Result<Option<T>, C::Error>;
-
-    fn observe_in<F>(&self, store: &Store, f: F) -> Subscription
-    where
-        F: Fn(Self::Item) + Send + Sync + 'static,
-    {
-        let key = self.clone();
-        store.observe_with(self.name(), move |s| s.get_key(&key), f)
-    }
-
-    fn values_in(&self, store: &Store) -> Values<Self::Item> {
-        let key = self.clone();
-        store.values_with(self.name(), move |s| s.get_key(&key))
-    }
+    let cloned = key.clone();
+    store.observe_with(key.as_key_name(), move |s| s.get_key(&cloned), f)
 }
 
-impl<T, C> ObservableKey for DefaultConvertedKey<T, C>
+fn values_readable<K>(key: &K, store: &Store) -> Values<K::Output>
 where
-    T: Clone + Send + Sync + 'static,
-    C: Converter<T> + Clone + Send + Sync + 'static,
-    C::Error: Send + 'static,
+    K: ReadableKey + Clone + Send + Sync + 'static,
+    K::Output: Send + 'static,
 {
-    type Item = Result<T, C::Error>;
+    let cloned = key.clone();
+    store.values_with(key.as_key_name(), move |s| s.get_key(&cloned))
+}
 
-    fn observe_in<F>(&self, store: &Store, f: F) -> Subscription
-    where
-        F: Fn(Self::Item) + Send + Sync + 'static,
-    {
-        let key = self.clone();
-        store.observe_with(self.name(), move |s| s.get_key(&key), f)
+macro_rules! impl_observable_key {
+    ($(impl<$($gen:ident),*> for $ty:ty => $item:ty where { $($where_clause:tt)* })*) => {
+        $(
+            impl<$($gen),*> ObservableKey for $ty
+            where
+                $($where_clause)*
+            {
+                type Item = $item;
+
+                fn observe_in<F>(&self, store: &Store, f: F) -> Subscription
+                where
+                    F: Fn(Self::Item) + Send + Sync + 'static,
+                {
+                    observe_readable(self, store, f)
+                }
+
+                fn values_in(&self, store: &Store) -> Values<Self::Item> {
+                    values_readable(self, store)
+                }
+            }
+        )*
+    };
+}
+
+impl_observable_key! {
+    impl<T> for Key<T> => Option<T> where { T: ReadValue + Send + 'static }
+    impl<T> for DefaultKey<T> => T where { T: ReadValue + Clone + Send + Sync + 'static }
+    impl<T, C> for ConvertedKey<T, C> => Result<Option<T>, C::Error> where {
+        T: Send + 'static,
+        C: Converter<T> + Clone + Send + Sync + 'static,
+        C::Error: Send + 'static,
     }
-
-    fn values_in(&self, store: &Store) -> Values<Self::Item> {
-        let key = self.clone();
-        store.values_with(self.name(), move |s| s.get_key(&key))
+    impl<T, C> for DefaultConvertedKey<T, C> => Result<T, C::Error> where {
+        T: Clone + Send + Sync + 'static,
+        C: Converter<T> + Clone + Send + Sync + 'static,
+        C::Error: Send + 'static,
     }
 }

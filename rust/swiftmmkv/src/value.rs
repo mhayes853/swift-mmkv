@@ -1,11 +1,11 @@
 use std::ffi::CString;
-use std::ptr;
 
 use swiftmmkv_sys as raw;
 
 use crate::expiry::Expiry;
 use crate::ffi_util::{
-    pack_strings, read_bytes_into_buffer, read_packed_strings_buffer, read_string_buffer,
+    bytes_ptr, pack_strings, read_bytes_into_buffer, read_packed_strings_buffer,
+    read_string_buffer, to_cstring,
 };
 
 const MAX_SAFE_INT_I64: i64 = 1_i64 << 53;
@@ -25,54 +25,48 @@ impl<'a> ValueReader<'a> {
         Self { store, key }
     }
 
+    fn read_scalar<T: Default>(
+        &self,
+        f: unsafe extern "C" fn(*mut raw::swiftmmkv_store, *const std::ffi::c_char, *mut T) -> bool,
+    ) -> Option<T> {
+        let mut out = T::default();
+        // SAFETY: `self.store` and `self.key` are valid for the lifetime of this reader.
+        unsafe { f(self.store, self.key.as_ptr(), &mut out) }.then_some(out)
+    }
+
     /// Reads a `bool`.
     pub fn bool(&self) -> Option<bool> {
-        let mut out = false;
-        // SAFETY: `self.store` and `self.key` are valid for the lifetime of this reader.
-        unsafe { raw::swiftmmkv_store_get_bool(self.store, self.key.as_ptr(), &mut out) }
-            .then_some(out)
+        self.read_scalar(raw::swiftmmkv_store_get_bool)
     }
 
     /// Reads an `i32`.
     pub fn i32(&self) -> Option<i32> {
-        let mut out = 0i32;
-        unsafe { raw::swiftmmkv_store_get_int32(self.store, self.key.as_ptr(), &mut out) }
-            .then_some(out)
+        self.read_scalar(raw::swiftmmkv_store_get_int32)
     }
 
     /// Reads a `u32`.
     pub fn u32(&self) -> Option<u32> {
-        let mut out = 0u32;
-        unsafe { raw::swiftmmkv_store_get_uint32(self.store, self.key.as_ptr(), &mut out) }
-            .then_some(out)
+        self.read_scalar(raw::swiftmmkv_store_get_uint32)
     }
 
     /// Reads an `i64`.
     pub fn i64(&self) -> Option<i64> {
-        let mut out = 0i64;
-        unsafe { raw::swiftmmkv_store_get_int64(self.store, self.key.as_ptr(), &mut out) }
-            .then_some(out)
+        self.read_scalar(raw::swiftmmkv_store_get_int64)
     }
 
     /// Reads a `u64`.
     pub fn u64(&self) -> Option<u64> {
-        let mut out = 0u64;
-        unsafe { raw::swiftmmkv_store_get_uint64(self.store, self.key.as_ptr(), &mut out) }
-            .then_some(out)
+        self.read_scalar(raw::swiftmmkv_store_get_uint64)
     }
 
     /// Reads an `f32`.
     pub fn f32(&self) -> Option<f32> {
-        let mut out = 0f32;
-        unsafe { raw::swiftmmkv_store_get_float(self.store, self.key.as_ptr(), &mut out) }
-            .then_some(out)
+        self.read_scalar(raw::swiftmmkv_store_get_float)
     }
 
     /// Reads an `f64`.
     pub fn f64(&self) -> Option<f64> {
-        let mut out = 0f64;
-        unsafe { raw::swiftmmkv_store_get_double(self.store, self.key.as_ptr(), &mut out) }
-            .then_some(out)
+        self.read_scalar(raw::swiftmmkv_store_get_double)
     }
 
     /// Reads a UTF-8 `String`.
@@ -114,8 +108,7 @@ impl<'a> ValueReader<'a> {
     ///
     /// Returns `None` if the key is missing, not a finite whole number, or out of range for `T`.
     pub fn number<T: SafeNumber>(&self) -> Option<T> {
-        let v = self.f64()?;
-        T::from_f64_exact(v)
+        T::from_f64_exact(self.f64()?)
     }
 }
 
@@ -180,7 +173,7 @@ impl<'a> ValueWriter<'a> {
 
     /// Writes a UTF-8 string. Returns `false` if `value` contains an interior NUL byte.
     pub fn set_str(&mut self, value: &str) -> bool {
-        let Some(c_val) = crate::ffi_util::to_cstring(value) else {
+        let Some(c_val) = to_cstring(value) else {
             return false;
         };
         unsafe {
@@ -195,16 +188,11 @@ impl<'a> ValueWriter<'a> {
 
     /// Writes raw bytes.
     pub fn set_bytes(&mut self, value: &[u8]) -> bool {
-        let ptr = if value.is_empty() {
-            ptr::null()
-        } else {
-            value.as_ptr().cast()
-        };
         unsafe {
             raw::swiftmmkv_store_set_bytes(
                 self.store,
                 self.key.as_ptr(),
-                ptr,
+                bytes_ptr(value),
                 value.len(),
                 self.expiry,
             )
@@ -216,16 +204,11 @@ impl<'a> ValueWriter<'a> {
         let Some(packed) = pack_strings(values) else {
             return false;
         };
-        let ptr = if packed.is_empty() {
-            ptr::null()
-        } else {
-            packed.as_ptr().cast()
-        };
         unsafe {
             raw::swiftmmkv_store_set_strings(
                 self.store,
                 self.key.as_ptr(),
-                ptr,
+                bytes_ptr(&packed),
                 packed.len(),
                 self.expiry,
             )
@@ -236,10 +219,7 @@ impl<'a> ValueWriter<'a> {
     ///
     /// Returns `false` if the integer cannot be represented exactly in an `f64` (beyond `±2^53`).
     pub fn set_number<T: SafeNumber>(&mut self, value: T) -> bool {
-        let Some(f) = value.to_f64_exact() else {
-            return false;
-        };
-        self.set_f64(f)
+        value.to_f64_exact().is_some_and(|f| self.set_f64(f))
     }
 }
 
@@ -265,83 +245,31 @@ impl<T: WriteValue + ?Sized> WriteValue for &T {
     }
 }
 
-// Built-in primitive implementations
-
-impl ReadValue for bool {
-    fn read(reader: &ValueReader<'_>) -> Option<Self> {
-        reader.bool()
-    }
-}
-impl WriteValue for bool {
-    fn write(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_bool(*self)
-    }
-}
-
-impl ReadValue for i32 {
-    fn read(reader: &ValueReader<'_>) -> Option<Self> {
-        reader.i32()
-    }
-}
-impl WriteValue for i32 {
-    fn write(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_i32(*self)
-    }
+macro_rules! impl_scalar_values {
+    ($($ty:ty => ($read:ident, $write:ident)),* $(,)?) => {
+        $(
+            impl ReadValue for $ty {
+                fn read(reader: &ValueReader<'_>) -> Option<Self> {
+                    reader.$read()
+                }
+            }
+            impl WriteValue for $ty {
+                fn write(&self, writer: &mut ValueWriter<'_>) -> bool {
+                    writer.$write(*self)
+                }
+            }
+        )*
+    };
 }
 
-impl ReadValue for u32 {
-    fn read(reader: &ValueReader<'_>) -> Option<Self> {
-        reader.u32()
-    }
-}
-impl WriteValue for u32 {
-    fn write(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_u32(*self)
-    }
-}
-
-impl ReadValue for i64 {
-    fn read(reader: &ValueReader<'_>) -> Option<Self> {
-        reader.i64()
-    }
-}
-impl WriteValue for i64 {
-    fn write(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_i64(*self)
-    }
-}
-
-impl ReadValue for u64 {
-    fn read(reader: &ValueReader<'_>) -> Option<Self> {
-        reader.u64()
-    }
-}
-impl WriteValue for u64 {
-    fn write(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_u64(*self)
-    }
-}
-
-impl ReadValue for f32 {
-    fn read(reader: &ValueReader<'_>) -> Option<Self> {
-        reader.f32()
-    }
-}
-impl WriteValue for f32 {
-    fn write(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_f32(*self)
-    }
-}
-
-impl ReadValue for f64 {
-    fn read(reader: &ValueReader<'_>) -> Option<Self> {
-        reader.f64()
-    }
-}
-impl WriteValue for f64 {
-    fn write(&self, writer: &mut ValueWriter<'_>) -> bool {
-        writer.set_f64(*self)
-    }
+impl_scalar_values! {
+    bool => (bool, set_bool),
+    i32 => (i32, set_i32),
+    u32 => (u32, set_u32),
+    i64 => (i64, set_i64),
+    u64 => (u64, set_u64),
+    f32 => (f32, set_f32),
+    f64 => (f64, set_f64),
 }
 
 impl ReadValue for String {
@@ -428,17 +356,17 @@ mod private {
     impl Sealed for u64 {}
 }
 
+fn is_whole_in_range(v: f64, min: f64, max: f64) -> bool {
+    v.is_finite() && v.fract() == 0.0 && (min..=max).contains(&v)
+}
+
 impl SafeNumber for i32 {
     fn to_f64_exact(self) -> Option<f64> {
         Some(f64::from(self))
     }
 
     fn from_f64_exact(v: f64) -> Option<Self> {
-        if !v.is_finite() || v.fract() != 0.0 || v < f64::from(i32::MIN) || v > f64::from(i32::MAX)
-        {
-            return None;
-        }
-        Some(v as i32)
+        is_whole_in_range(v, f64::from(i32::MIN), f64::from(i32::MAX)).then_some(v as i32)
     }
 }
 
@@ -448,47 +376,29 @@ impl SafeNumber for u32 {
     }
 
     fn from_f64_exact(v: f64) -> Option<Self> {
-        if !v.is_finite() || v.fract() != 0.0 || v < 0.0 || v > f64::from(u32::MAX) {
-            return None;
-        }
-        Some(v as u32)
+        is_whole_in_range(v, 0.0, f64::from(u32::MAX)).then_some(v as u32)
     }
 }
 
 impl SafeNumber for i64 {
     fn to_f64_exact(self) -> Option<f64> {
-        if (-MAX_SAFE_INT_I64..=MAX_SAFE_INT_I64).contains(&self) {
-            Some(self as f64)
-        } else {
-            None
-        }
+        (-MAX_SAFE_INT_I64..=MAX_SAFE_INT_I64)
+            .contains(&self)
+            .then_some(self as f64)
     }
 
     fn from_f64_exact(v: f64) -> Option<Self> {
-        if !v.is_finite()
-            || v.fract() != 0.0
-            || !(-MAX_SAFE_INT_F64..=MAX_SAFE_INT_F64).contains(&v)
-        {
-            return None;
-        }
-        Some(v as i64)
+        is_whole_in_range(v, -MAX_SAFE_INT_F64, MAX_SAFE_INT_F64).then_some(v as i64)
     }
 }
 
 impl SafeNumber for u64 {
     fn to_f64_exact(self) -> Option<f64> {
-        if self <= MAX_SAFE_INT_U64 {
-            Some(self as f64)
-        } else {
-            None
-        }
+        (self <= MAX_SAFE_INT_U64).then_some(self as f64)
     }
 
     fn from_f64_exact(v: f64) -> Option<Self> {
-        if !v.is_finite() || v.fract() != 0.0 || !(0.0..=MAX_SAFE_INT_F64).contains(&v) {
-            return None;
-        }
-        Some(v as u64)
+        is_whole_in_range(v, 0.0, MAX_SAFE_INT_F64).then_some(v as u64)
     }
 }
 
