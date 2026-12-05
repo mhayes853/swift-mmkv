@@ -101,7 +101,7 @@ enum CrossProcessNotifier {
         onNotification()
       }
       guard status == NOTIFY_STATUS_OK, token != NOTIFY_TOKEN_INVALID else { return nil }
-      return MMKVSubscription { _ = notify_cancel(token) }
+      return MMKVSubscription { [token] in _ = notify_cancel(token) }
     }
   #else
     static func subscribe(
