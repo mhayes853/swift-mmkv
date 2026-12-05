@@ -451,15 +451,15 @@ extension MMKVStorage {
     _ body: ([MMKVStoreState]) -> R
   ) throws(MMKVError) -> R {
     let states = stores.compactMap { MMKVStoreState.existing(for: $0.instance) }
-    var entered = [(gate: StoreGate, pass: StoreGate.Pass)]()
+    var entered = [StoreGate]()
     defer {
-      for (gate, pass) in entered {
-        gate.leaveScope(pass)
+      for gate in entered {
+        gate.leaveScope()
       }
     }
     for state in states {
-      guard let pass = state.gate.enterScope() else { throw MMKVErrors.unavailable(state) }
-      entered.append((state.gate, pass))
+      guard state.gate.enterScope() else { throw MMKVErrors.unavailable(state) }
+      entered.append(state.gate)
     }
     return StoreInstance.withFilesHandedOver(
       stores.compactMap(\.swiftInstance),

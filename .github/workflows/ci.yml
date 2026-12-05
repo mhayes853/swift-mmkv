@@ -32,16 +32,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The MMKV core computes its checksums with the system zlib.
-      - name: Install zlib
+      # The MMKV core computes its checksums with the system zlib. The C library is put together
+      # and checked with ld, ar, strip and readelf, which are in binutils.
+      - name: Install zlib and binutils
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends zlib1g-dev
+          apt-get install -y --no-install-recommends zlib1g-dev binutils
 
       - name: Test
         run: swift test ${{ matrix.traits }}
         env:
           SWIFTMMKV_TEST_ENGINE: ${{ matrix.engine || 'cxx' }}
+
+      # A binding in another language links or loads the C interface as one library. The
+      # library is built without traits, so one job is enough.
+      - name: Build the C library, and link a C program with it
+        if: matrix.traits == '' && !matrix.engine
+        run: Scripts/test-c-library.sh
+        env:
+          CC: clang
 
       # A symbol the core defines under its upstream name would collide with the copy of MMKV
       # that react-native-mmkv links into the same app.
@@ -106,6 +115,9 @@ jobs:
         run: swift test --traits Sharing,Foundation,Logging,UUIDV7,Tagged
         env:
           SWIFTMMKV_TEST_ENGINE: swift
+
+      - name: Build the C library, and link a C program with it
+        run: Scripts/test-c-library.sh
 
       - name: Check core symbols are renamed
         run: Scripts/check-symbols.sh
