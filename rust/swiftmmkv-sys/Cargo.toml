@@ -1,0 +1,12 @@
+[package]
+name = "swiftmmkv-sys"
+description = "Raw FFI bindings to the SwiftMMKV C interface (swiftmmkv.h)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+links = "swiftmmkv"
+build = "build.rs"
+
+[dependencies]

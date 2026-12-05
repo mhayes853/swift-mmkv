@@ -1,0 +1,19 @@
+[package]
+name = "swiftmmkv"
+description = "Idiomatic Rust bindings for swift-mmkv, a wrapper around Tencent's MMKV key-value store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../README.md"
+
+[features]
+default = []
+log = ["dep:log"]
+stream = ["dep:futures-core"]
+
+[dependencies]
+swiftmmkv-sys = { path = "../swiftmmkv-sys", version = "0.1.0" }
+log = { version = "0.4", optional = true }
+futures-core = { version = "0.3", optional = true }
