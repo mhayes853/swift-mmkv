@@ -13,6 +13,9 @@
 package final class StoreInstance: Sendable {
   package let id: String
   let path: String
+  /// Stable hash of this store's canonical metadata file path, shared across processes opening
+  /// the same files.
+  package let fileKey: String
   package let isMultiProcess: Bool
   package let isReadOnly: Bool
   let state: StoreLock<StoreState>
@@ -21,6 +24,7 @@ package final class StoreInstance: Sendable {
     let state = StoreState(configuration, root: root)
     self.id = state.id
     self.path = state.path
+    self.fileKey = StorePaths.md5Hex(state.crcPath)
     self.isMultiProcess = state.isMultiProcess
     self.isReadOnly = state.isReadOnly
     self.state = StoreLock(state)
@@ -712,6 +716,30 @@ extension StoreInstance {
 
   package func checkContentChanged() {
     self.withState { $0.checkLoadData() }
+  }
+
+  /// Whether the store's mapped metadata differs from what this instance last loaded, checked
+  /// without taking the file lock.
+  ///
+  /// A `true` result is only a hint: a concurrent writer may be partway through updating the
+  /// metadata. Call ``checkContentChanged()`` to take the shared file lock and verify.
+  ///
+  /// - Parameter blocking: Whether to wait for the in-process store lock if another thread is
+  ///   currently using the store. Pass `false` from a shared poller so one busy store never
+  ///   stalls others.
+  package func hasExternalChangesHint(blocking: Bool = false) -> Bool {
+    guard self.isMultiProcess else { return false }
+    let check: (inout StoreState) -> Bool = { state in
+      guard !state.needLoadFromFile, state.metaFile.isFileValid, let memory = state.metaFile.memory
+      else {
+        return false
+      }
+      return !MetaInfo.Summary(reading: memory).describes(state.metaInfo)
+    }
+    if blocking {
+      return self.state.withLock(check)
+    }
+    return self.state.tryWithLock(check) ?? false
   }
 
   /// Whether the store's file records when each key expires (`isExpirationEnabled`).

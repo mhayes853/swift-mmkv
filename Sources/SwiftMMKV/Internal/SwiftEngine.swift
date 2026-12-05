@@ -230,6 +230,14 @@ extension SwiftEngine {
     self.store.checkContentChanged()
   }
 
+  var externalChangeNotificationName: String? {
+    self.store.isMultiProcess ? "swiftmmkv.change.\(self.store.fileKey)" : nil
+  }
+
+  func hasExternalChangesHint(blocking: Bool) -> Bool {
+    self.store.hasExternalChangesHint(blocking: blocking)
+  }
+
   func trackChangedKeys(loading: Bool) {
     self.store.trackChangedKeys(loading: loading)
   }
