@@ -154,6 +154,38 @@
         center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         #expect(!store.isSuspended)
       }
+
+      @Test(.requires(.externalKeys))
+      func `Pauses Polling In The Background And Checks Immediately On Foreground`() async throws {
+        let (other, store) = try makeLinkedStores(
+          mode: .multiProcess,
+          externalChanges: .polling(every: .milliseconds(10), notifications: false)
+        )
+        let recorder = ChangeRecorder()
+        let subscription = store.subscribe(recorder.record)
+        defer { subscription.cancel() }
+
+        let center = NotificationCenter()
+        let system = TestActivitySystem()
+        let controller = MMKVSuspensionController(
+          stores: [store],
+          observing: .application,
+          notificationCenter: center,
+          activityLinger: .milliseconds(100),
+          startActivity: { system.start($0, $1) }
+        )
+        defer { controller.invalidate() }
+
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        other.set("in-background", forKey: "key")
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(recorder.all.isEmpty)
+        #expect(system.startCount == 0)
+
+        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        #expect(recorder.batches == [[.externalKey("key")]])
+        #expect(store.value(forKey: "key", as: String.self) == "in-background")
+      }
     #endif
   }
 #endif

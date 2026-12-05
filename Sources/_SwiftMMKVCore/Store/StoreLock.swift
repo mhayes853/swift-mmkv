@@ -50,6 +50,20 @@ package final class StoreLock<State: ~Copyable>: @unchecked Sendable {
     self.mutex.tryLock()
   }
 
+  /// Runs `body` with the state if the lock is free and the state is not already in use.
+  ///
+  /// - Returns: The result of `body`, or `nil` if another thread holds the lock or the current
+  ///   thread is already inside ``withLock(_:)``.
+  @inline(__always)
+  package func tryWithLock<R, E: Error>(_ body: (inout State) throws(E) -> R) throws(E) -> R? {
+    guard self.mutex.tryLock() else { return nil }
+    defer { self.mutex.unlock() }
+    guard !self.isAccessing.pointee else { return nil }
+    self.isAccessing.pointee = true
+    defer { self.isAccessing.pointee = false }
+    return try body(&self.state.pointee)
+  }
+
   package func unlock() {
     self.mutex.unlock()
   }

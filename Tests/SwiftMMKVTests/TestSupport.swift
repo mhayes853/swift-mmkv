@@ -94,6 +94,7 @@ func makeStore(
   recovery: MMKVConfiguration.Recovery = .discard,
   compareBeforeSet: Bool = false,
   itemSizeLimit: Int? = nil,
+  externalChanges: MMKVConfiguration.ExternalChanges = .default,
   engine: MMKVConfiguration.Engine = engineUnderTest
 ) throws -> MMKVStore {
   var configuration = MMKVConfiguration(
@@ -105,7 +106,8 @@ func makeStore(
     expectedCapacity: expectedCapacity,
     recovery: recovery,
     compareBeforeSet: compareBeforeSet,
-    itemSizeLimit: itemSizeLimit
+    itemSizeLimit: itemSizeLimit,
+    externalChanges: externalChanges
   )
   configuration.engine = engine
   return try MMKVStore(configuration)
@@ -121,7 +123,8 @@ func makeStore(
 /// report each other's changes.
 func makeLinkedStores(
   mode: MMKVConfiguration.Mode,
-  encryption: MMKVConfiguration.Encryption? = nil
+  encryption: MMKVConfiguration.Encryption? = nil,
+  externalChanges: MMKVConfiguration.ExternalChanges = .manual
 ) throws -> (first: MMKVStore, second: MMKVStore) {
   let rootDirectory = temporaryRootDirectory()
   // The core reports an outside change by identifier alone, so identifiers shared between
@@ -132,7 +135,8 @@ func makeLinkedStores(
     id: MMKVStore.ID(rawValue: real),
     rootDirectory: rootDirectory,
     mode: mode,
-    encryption: encryption
+    encryption: encryption,
+    externalChanges: externalChanges
   )
   // The files are created when the store is first used.
   _ = first.count
@@ -148,7 +152,8 @@ func makeLinkedStores(
       id: MMKVStore.ID(rawValue: link),
       rootDirectory: rootDirectory,
       mode: mode,
-      encryption: encryption
+      encryption: encryption,
+      externalChanges: externalChanges
     )
   )
 }

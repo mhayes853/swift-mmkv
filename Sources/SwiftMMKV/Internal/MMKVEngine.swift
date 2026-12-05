@@ -95,6 +95,14 @@ protocol MMKVEngine: Sendable {
 
   func checkContentChanged()
 
+  /// Cross-process notification name for this store's files, or `nil` if the engine does not
+  /// support automatic external change watching.
+  var externalChangeNotificationName: String? { get }
+
+  /// Whether the store's mapped metadata appears to differ from what this instance last loaded,
+  /// checked without taking the file lock.
+  func hasExternalChangesHint(blocking: Bool) -> Bool
+
   /// Starts reporting which keys another process changes, where the engine can tell. Only the
   /// Swift engine can, and only for a multi-process store. Until this is called, and for any
   /// change an engine cannot tell the keys of, it reports a change to any key.

@@ -298,6 +298,7 @@ import Testing
       id: "shared",
       rootDirectory: directory,
       mode: .multiProcess,
+      externalChanges: .manual,
       engine: .swift
     )
     let cxxChanges = ChangeRecorder()
@@ -337,6 +338,7 @@ import Testing
       rootDirectory: directory,
       mode: .multiProcess,
       encryption: encryption,
+      externalChanges: .manual,
       engine: .swift
     )
     cxx.set("same", forKey: "kept")

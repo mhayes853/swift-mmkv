@@ -666,11 +666,19 @@ extension MMKVStore {
   /// Checks whether another process, or another copy of MMKV, changed the store, reloading it
   /// and telling listeners what changed if so.
   ///
-  /// Reads and writes make the same check, so this is only needed to notice a change while the
-  /// store is otherwise idle. It does nothing for a single-process store.
+  /// Reads and writes make the same check, and multi-process stores on the Swift engine also
+  /// watch for external changes automatically according to
+  /// ``MMKVConfiguration/externalChanges``. Call this when using
+  /// ``MMKVConfiguration/ExternalChanges/manual``, or to force an immediate check without
+  /// waiting for the next poll. It does nothing for a single-process store.
   public func checkForExternalChanges() {
     self.core.checkContentChanged()
     self.core.operationDidFinish()
+  }
+
+  /// Cross-process notification name for this store, if the engine supports it.
+  package var externalChangeNotificationName: String? {
+    self.core.engine.externalChangeNotificationName
   }
 }
 
@@ -750,6 +758,21 @@ extension MMKVStore {
   /// Stops running operations inside `activity`, unless the store has been given another one.
   package func removeExpiringActivity(_ activity: ExpiringActivity) {
     self.core.state.gate.removeActivity(activity)
+  }
+
+  /// Pauses automatic metadata polling while the app is in the background, keyed by `token`.
+  package func pauseExternalChangePolling(token: ObjectIdentifier) {
+    self.core.state.watcher?.pausePolling(token: token)
+  }
+
+  /// Resumes automatic metadata polling paused with `token`, and checks for external changes
+  /// immediately if the store has listeners and was not suspended.
+  package func resumeExternalChangePolling(token: ObjectIdentifier, checkIfChanged: Bool) {
+    guard let watcher = self.core.state.watcher else { return }
+    watcher.resumePolling(token: token)
+    if checkIfChanged, self.core.state.hasListeners {
+      watcher.checkIfChanged(blocking: false)
+    }
   }
 }
 
