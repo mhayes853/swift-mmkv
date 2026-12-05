@@ -5,6 +5,7 @@ import Testing
 #if canImport(Darwin)
   import Darwin
   import Dispatch
+  import notify
 #endif
 
 /// Automatic external-change detection (polling and cross-process notifications) on the Swift

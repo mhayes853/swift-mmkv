@@ -1,6 +1,7 @@
 #if canImport(Darwin)
   import Darwin
   import Dispatch
+  import notify
 #endif
 
 /// Cross-process push notifications for a multi-process store.
