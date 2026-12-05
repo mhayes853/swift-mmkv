@@ -150,8 +150,9 @@ A binding **must** have tests for each of these.
 
 ## Layout and release
 
-- A binding in this repository lives in `Bindings/<language>/`, with its own README, tests, and
-  CI job. Its version is the package's version.
+- A binding in this repository lives in a directory named after its language at the root,
+  such as `go/`, with its own README, tests, and CI job. Its version is the package's
+  version.
 - Its README **must** cover installation, a first example, each row of the table above, and
   every place it departs from a **should** in this document.
 

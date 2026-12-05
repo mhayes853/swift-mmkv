@@ -147,3 +147,129 @@ jobs:
           swift-build-flags: --traits Sharing,Logging,UUIDV7,Tagged,Foundation
           build-tests: false
           run-tests: false
+
+  # The Go binding, statically linked against libswiftmmkv.a, with bidirectional Swift interop.
+  go-linux:
+    name: Go (Linux)
+    runs-on: ubuntu-latest
+    container: swift:6.3.3
+    env:
+      CC: clang
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install zlib and binutils
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends zlib1g-dev binutils
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Name the directory the two languages share stores in
+        run: echo "SWIFTMMKV_INTEROP_DIRECTORY=$RUNNER_TEMP/swiftmmkv-interop" >> "$GITHUB_ENV"
+
+      - name: Write stores from Swift for Go to read
+        run: swift test --filter BindingInteropTests
+
+      - name: Build static C library
+        working-directory: go
+        run: go generate ./...
+
+      - name: Check formatting and vet
+        working-directory: go
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files: $unformatted" >&2
+            exit 1
+          fi
+          go vet ./...
+
+      - name: Test Go binding (with race detector and Swift interop)
+        working-directory: go
+        run: go test -v -race -count=1 ./...
+
+      - name: Read the stores Go wrote from Swift
+        env:
+          SWIFTMMKV_INTEROP_BINDING_STORES: written-by-go
+        run: swift test --filter BindingInteropTests
+
+      - name: Build standalone Go test binary and verify no Swift runtime dependency
+        working-directory: go
+        run: |
+          mkdir -p ../dist
+          go test -c -o ../dist/swiftmmkv-go.test .
+          if ldd ../dist/swiftmmkv-go.test | grep -i swift; then
+            echo "The Go binary depends on a shared Swift runtime it does not carry." >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-test-binary-linux
+          path: dist/swiftmmkv-go.test
+          if-no-files-found: error
+
+  # Run the statically linked Go binary on a machine that has never had Swift installed.
+  go-binary-linux:
+    name: Go binary (Linux without Swift)
+    needs: go-linux
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: go-test-binary-linux
+          path: dist
+
+      - name: Run compiled Go tests without Swift installed
+        run: |
+          chmod +x dist/swiftmmkv-go.test
+          ./dist/swiftmmkv-go.test -test.v
+
+  go-macos:
+    name: Go (macOS)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Name the directory the two languages share stores in
+        run: echo "SWIFTMMKV_INTEROP_DIRECTORY=$RUNNER_TEMP/swiftmmkv-interop" >> "$GITHUB_ENV"
+
+      - name: Write stores from Swift for Go to read
+        run: swift test --filter BindingInteropTests
+
+      - name: Build static C library
+        working-directory: go
+        run: go generate ./...
+
+      - name: Check formatting and vet
+        working-directory: go
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files: $unformatted" >&2
+            exit 1
+          fi
+          go vet ./...
+
+      - name: Test Go binding (with race detector and Swift interop)
+        working-directory: go
+        run: go test -v -race -count=1 ./...
+
+      - name: Read the stores Go wrote from Swift
+        env:
+          SWIFTMMKV_INTEROP_BINDING_STORES: written-by-go
+        run: swift test --filter BindingInteropTests
