@@ -141,6 +141,16 @@ extension MMKVStore.ChangeBatch.Kind {
     }
   }
 
+  /// Whether this batch represents a local write to the store's files that other processes
+  /// should be notified about.
+  var isLocalFileWrite: Bool {
+    switch self {
+    case .localKeys: true
+    case .wholeStore(.restoredFromBackup): true
+    case .externalKeys, .wholeStore: false
+    }
+  }
+
   /// Whether the change names a key that satisfies `isCandidate`, or is a whole-store change.
   func hasChangeCandidate(where isCandidate: (String) -> Bool) -> Bool {
     if case .wholeStore = self { return true }

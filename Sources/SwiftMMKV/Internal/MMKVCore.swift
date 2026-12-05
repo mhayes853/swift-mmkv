@@ -25,9 +25,10 @@ final class MMKVCore: Sendable {
         }
       } state: {
         MMKVStoreState.shared(
-          for: $0.instance,
+          for: $0,
           id: configuration.id,
-          isMultiProcess: configuration.mode == .multiProcess
+          isMultiProcess: configuration.mode == .multiProcess,
+          externalChanges: configuration.externalChanges
         )
       }
     if !configuration.isReadOnly, let protectionClass = configuration.fileProtection.cValue {
@@ -114,7 +115,9 @@ extension MMKVCore {
   }
 
   func removeAll(keepingCapacity: Bool) {
-    self.perform { $0.removeAll(keepingCapacity: keepingCapacity) }
+    if self.perform({ $0.removeAll(keepingCapacity: keepingCapacity) }) != nil {
+      self.state.markLocalFileWrite()
+    }
   }
 }
 
@@ -122,9 +125,14 @@ extension MMKVCore {
 
 extension MMKVCore {
   func importAll(from source: MMKVCore) -> Int {
-    self.perform { engine in
-      source.perform { engine.importAll(from: $0) } ?? 0
-    } ?? 0
+    let count =
+      self.perform { engine in
+        source.perform { engine.importAll(from: $0) } ?? 0
+      } ?? 0
+    if count > 0 {
+      self.state.markLocalFileWrite()
+    }
+    return count
   }
 }
 
@@ -137,11 +145,22 @@ extension MMKVCore {
 
   func suspend() {
     guard self.state.canSuspend else { return }
+    self.state.watcher?.setSuspended(true)
     self.state.gate.suspend()
   }
 
   func resume() -> Bool {
-    self.state.gate.resume()
+    guard self.state.gate.resume() else { return false }
+    if let watcher = self.state.watcher {
+      if self.state.hasListeners {
+        // Load the file if it was subscribed while suspended, and catch up its metadata and
+        // fingerprints so the watcher does not emit a duplicate batch after `.resumed`.
+        self.checkContentChanged()
+        self.state.discardPendingExternalChanges()
+      }
+      watcher.setSuspended(false)
+    }
+    return true
   }
 }
 
@@ -158,6 +177,7 @@ extension MMKVCore {
   /// - Returns: Whether this call closed the store, rather than finding it closed.
   func close() -> Bool {
     let engine = self.engine
+    self.state.watcher?.close()
     return self.state.gate.close { MMKVStorage.close(engine) }
   }
 }
@@ -231,6 +251,7 @@ extension MMKVCore {
 
   func sync() {
     self.perform { $0.sync() }
+    self.state.watcher?.flushPendingPost()
   }
 
   /// The number of seconds the core should keep a key written now with `expiry` for, or zero
@@ -259,6 +280,7 @@ extension MMKVCore {
     }
     guard let didDisable else { throw MMKVErrors.unavailable(self.state) }
     guard didDisable else { throw MMKVErrors.disableExpiryFailed }
+    self.state.markLocalFileWrite()
   }
 
   func rekey(_ encryption: MMKVConfiguration.Encryption?) throws(MMKVError) {
@@ -269,6 +291,7 @@ extension MMKVCore {
       throw MMKVErrors.unavailable(self.state)
     }
     guard didRekey else { throw MMKVErrors.rekeyFailed }
+    self.state.markLocalFileWrite()
   }
 }
 

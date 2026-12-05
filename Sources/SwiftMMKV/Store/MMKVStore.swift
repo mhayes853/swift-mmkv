@@ -730,6 +730,21 @@ extension MMKVStore {
   package func removeExpiringActivity(_ activity: ExpiringActivity) {
     self.core.state.gate.removeActivity(activity)
   }
+
+  /// Pauses automatic metadata polling while the app is in the background, keyed by `token`.
+  package func pauseExternalChangePolling(token: ObjectIdentifier) {
+    self.core.state.watcher?.pausePolling(token: token)
+  }
+
+  /// Resumes automatic metadata polling paused with `token`, and checks for external changes
+  /// immediately if the store has listeners and was not suspended.
+  package func resumeExternalChangePolling(token: ObjectIdentifier, checkIfChanged: Bool) {
+    guard let watcher = self.core.state.watcher else { return }
+    watcher.resumePolling(token: token)
+    if checkIfChanged, self.core.state.hasListeners {
+      watcher.checkIfChanged(blocking: false)
+    }
+  }
 }
 
 // MARK: - Closing
