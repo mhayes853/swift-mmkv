@@ -666,8 +666,11 @@ extension MMKVStore {
   /// Checks whether another process, or another copy of MMKV, changed the store, reloading it
   /// and telling listeners what changed if so.
   ///
-  /// Reads and writes make the same check, so this is only needed to notice a change while the
-  /// store is otherwise idle. It does nothing for a single-process store.
+  /// Reads and writes make the same check, and multi-process stores on the Swift engine also
+  /// watch for external changes automatically according to
+  /// ``MMKVConfiguration/externalChanges``. Call this when using
+  /// ``MMKVConfiguration/ExternalChanges/manual``, or to force an immediate check without
+  /// waiting for the next poll. It does nothing for a single-process store.
   public func checkForExternalChanges() {
     self.core.checkContentChanged()
     self.core.operationDidFinish()
@@ -742,14 +745,29 @@ extension MMKVStore {
   /// Runs each operation that takes the file lock inside `activity` from now on, or directly if
   /// it is `nil`. Every ``MMKVStore`` over the same files shares it. A single-process store takes
   /// no file lock, so this does nothing to one.
+  ///
+  /// Setting an activity also pauses automatic metadata polling so idle background polls do not
+  /// keep the app running; clearing it resumes polling.
   package func setExpiringActivity(_ activity: ExpiringActivity?) {
     guard self.core.state.canSuspend else { return }
+    self.core.state.externalChanges?.setPollingPaused(activity != nil)
     self.core.state.gate.setActivity(activity)
   }
 
-  /// Stops running operations inside `activity`, unless the store has been given another one.
+  /// Stops running operations inside `activity`, unless the store has been given another one,
+  /// and resumes automatic metadata polling if `activity` was active.
   package func removeExpiringActivity(_ activity: ExpiringActivity) {
-    self.core.state.gate.removeActivity(activity)
+    guard self.core.state.gate.removeActivity(activity) else { return }
+    self.core.state.externalChanges?.setPollingPaused(false)
+  }
+
+  /// Checks for external changes immediately if this store watches for them automatically and
+  /// has active listeners.
+  package func checkForExternalChangesIfWatching() {
+    guard let coordinator = self.core.state.externalChanges, self.core.state.hasListeners else {
+      return
+    }
+    coordinator.checkIfChanged(blocking: false)
   }
 }
 

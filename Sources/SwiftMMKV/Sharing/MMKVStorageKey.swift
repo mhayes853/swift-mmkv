@@ -16,9 +16,11 @@
   /// ```
   ///
   /// The state uses the store in the `defaultMMKVStore` dependency unless a key names another.
-  /// It follows writes made through this package as they happen. A write made by another
-  /// process, or by another copy of MMKV such as react-native-mmkv's, is only seen when the
-  /// store is next read or written, or when ``MMKVStore/checkForExternalChanges()`` is called.
+  /// It follows writes made through this package as they happen. For a multi-process store on
+  /// the Swift engine, external writes are also picked up automatically according to
+  /// ``MMKVConfiguration/externalChanges``; otherwise (or with
+  /// ``MMKVConfiguration/ExternalChanges/manual``) they are seen when the store is next read
+  /// or written, or when ``MMKVStore/checkForExternalChanges()`` is called.
   ///
   /// While the store is suspended the state keeps its value, and loading or saving reports
   /// ``MMKVError/Code/storeIsSuspended`` through `loadError` or `saveError`. The state loads
