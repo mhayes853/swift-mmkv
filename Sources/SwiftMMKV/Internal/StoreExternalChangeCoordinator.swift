@@ -1,6 +1,7 @@
 /// Coordinates automatic external-change detection (push notifications and metadata polling)
-/// for one open multi-process store instance on the Swift engine.
-final class ExternalChangeWatcher: Sendable {
+/// and outgoing cross-process write notifications for one open multi-process store instance on
+/// the Swift engine.
+final class StoreExternalChangeCoordinator: Sendable {
   private struct State: Sendable {
     weak var storeState: MMKVStoreState?
     var hasListeners = false
@@ -24,7 +25,7 @@ final class ExternalChangeWatcher: Sendable {
   private let notifier: CrossProcessNotifier?
   private let state = Lock(State())
 
-  /// Whether this watcher posts cross-process notifications when local writes occur.
+  /// Whether this coordinator posts cross-process notifications when local writes occur.
   var postsNotifications: Bool {
     self.notifier != nil
   }

@@ -145,20 +145,20 @@ extension MMKVCore {
 
   func suspend() {
     guard self.state.canSuspend else { return }
-    self.state.watcher?.setSuspended(true)
+    self.state.externalChanges?.setSuspended(true)
     self.state.gate.suspend()
   }
 
   func resume() -> Bool {
     guard self.state.gate.resume() else { return false }
-    if let watcher = self.state.watcher {
+    if let coordinator = self.state.externalChanges {
       if self.state.hasListeners {
         // Load the file if it was subscribed while suspended, and catch up its metadata and
-        // fingerprints so the watcher does not emit a duplicate batch after `.resumed`.
+        // fingerprints so the coordinator does not emit a duplicate batch after `.resumed`.
         self.checkContentChanged()
         self.state.discardPendingExternalChanges()
       }
-      watcher.setSuspended(false)
+      coordinator.setSuspended(false)
     }
     return true
   }
@@ -177,7 +177,7 @@ extension MMKVCore {
   /// - Returns: Whether this call closed the store, rather than finding it closed.
   func close() -> Bool {
     let engine = self.engine
-    self.state.watcher?.close()
+    self.state.externalChanges?.close()
     return self.state.gate.close { MMKVStorage.close(engine) }
   }
 }
@@ -251,7 +251,7 @@ extension MMKVCore {
 
   func sync() {
     self.perform { $0.sync() }
-    self.state.watcher?.flushPendingPost()
+    self.state.externalChanges?.flushPendingPost()
   }
 
   /// The number of seconds the core should keep a key written now with `expiry` for, or zero

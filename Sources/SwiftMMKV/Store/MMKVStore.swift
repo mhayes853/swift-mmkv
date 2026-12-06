@@ -729,7 +729,7 @@ extension MMKVStore {
   /// keep the app running; clearing it resumes polling.
   package func setExpiringActivity(_ activity: ExpiringActivity?) {
     guard self.core.state.canSuspend else { return }
-    self.core.state.watcher?.setPollingPaused(activity != nil)
+    self.core.state.externalChanges?.setPollingPaused(activity != nil)
     self.core.state.gate.setActivity(activity)
   }
 
@@ -737,14 +737,16 @@ extension MMKVStore {
   /// and resumes automatic metadata polling if `activity` was active.
   package func removeExpiringActivity(_ activity: ExpiringActivity) {
     guard self.core.state.gate.removeActivity(activity) else { return }
-    self.core.state.watcher?.setPollingPaused(false)
+    self.core.state.externalChanges?.setPollingPaused(false)
   }
 
   /// Checks for external changes immediately if this store watches for them automatically and
   /// has active listeners.
   package func checkForExternalChangesIfWatching() {
-    guard let watcher = self.core.state.watcher, self.core.state.hasListeners else { return }
-    watcher.checkIfChanged(blocking: false)
+    guard let coordinator = self.core.state.externalChanges, self.core.state.hasListeners else {
+      return
+    }
+    coordinator.checkIfChanged(blocking: false)
   }
 }
 

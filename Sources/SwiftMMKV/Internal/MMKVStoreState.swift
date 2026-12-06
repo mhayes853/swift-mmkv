@@ -34,9 +34,9 @@ final class MMKVStoreState: Sendable {
   let gate = StoreGate()
   /// A single-process store takes no file lock, so it has nothing to suspend.
   let canSuspend: Bool
-  /// Watches for external changes automatically and posts cross-process notifications for local
-  /// writes, when enabled for a multi-process Swift-engine store.
-  let watcher: ExternalChangeWatcher?
+  /// Coordinates automatic external-change detection and cross-process write notifications for
+  /// a multi-process Swift-engine store.
+  let externalChanges: StoreExternalChangeCoordinator?
   /// Shared by every store over the instance, so that suspending one tells the observers of
   /// them all. A registrar tells observers apart by key path, and not by which store was read.
   let observationRegistrar = _ObservationRegistrar()
@@ -45,12 +45,12 @@ final class MMKVStoreState: Sendable {
   private init(
     id: MMKVStore.ID,
     isMultiProcess: Bool,
-    watcher: ExternalChangeWatcher?
+    externalChanges: StoreExternalChangeCoordinator?
   ) {
     self.id = id
     self.canSuspend = isMultiProcess
-    self.watcher = watcher
-    self.watcher?.attach(to: self)
+    self.externalChanges = externalChanges
+    self.externalChanges?.attach(to: self)
   }
 
   var hasListeners: Bool {
@@ -65,7 +65,7 @@ final class MMKVStoreState: Sendable {
       return (registrations.nextIdentifier, wasEmpty)
     }
     if becameActive {
-      self.watcher?.setHasListeners(true)
+      self.externalChanges?.setHasListeners(true)
     }
     return MMKVSubscription { [weak self] in
       guard let self else { return }
@@ -74,7 +74,7 @@ final class MMKVStoreState: Sendable {
         return registrations.listeners.isEmpty
       }
       if becameEmpty {
-        self.watcher?.setHasListeners(false)
+        self.externalChanges?.setHasListeners(false)
       }
     }
   }
@@ -120,7 +120,7 @@ final class MMKVStoreState: Sendable {
       )
     }
     if shouldPost {
-      self.watcher?.postLocalChange()
+      self.externalChanges?.postLocalChange()
     }
     delivery.deliver()
   }
@@ -128,7 +128,7 @@ final class MMKVStoreState: Sendable {
   /// Notes that this process wrote to the store's files, so other processes are notified once
   /// any exclusive lock is released, even when this store has no local listeners.
   func markLocalFileWrite() {
-    guard self.watcher?.postsNotifications == true else { return }
+    guard self.externalChanges?.postsNotifications == true else { return }
     let shouldPost = self.registrations.withLock { registrations -> Bool in
       guard registrations.deferralDepth == 0 else {
         registrations.hasPendingExternalPost = true
@@ -137,7 +137,7 @@ final class MMKVStoreState: Sendable {
       return registrations.takeExternalPost(including: true)
     }
     if shouldPost {
-      self.watcher?.postLocalChange()
+      self.externalChanges?.postLocalChange()
     }
   }
 
@@ -210,7 +210,7 @@ final class MMKVStoreState: Sendable {
       )
     }
     if shouldPost {
-      self.watcher?.postLocalChange()
+      self.externalChanges?.postLocalChange()
     }
     delivery.deliver()
     // After what was held back, the write is an operation of its own, and the listeners may
@@ -259,11 +259,15 @@ extension MMKVStoreState {
       if let state = states[instance] {
         return state
       }
-      let watcher =
+      let coordinator =
         isMultiProcess
-        ? ExternalChangeWatcher(engine: engine, configuration: externalChanges)
+        ? StoreExternalChangeCoordinator(engine: engine, configuration: externalChanges)
         : nil
-      let state = MMKVStoreState(id: id, isMultiProcess: isMultiProcess, watcher: watcher)
+      let state = MMKVStoreState(
+        id: id,
+        isMultiProcess: isMultiProcess,
+        externalChanges: coordinator
+      )
       states[instance] = state
       return state
     }
