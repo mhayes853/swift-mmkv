@@ -1,3 +1,5 @@
+import _SwiftMMKVCore
+
 #if canImport(Darwin)
   import Darwin
   import Dispatch
@@ -14,6 +16,16 @@
 ///
 /// On other platforms this is a no-op and automatic detection relies on ``ExternalChangePoller``.
 final class CrossProcessNotifier: Sendable {
+  static func notificationName(forFileKey fileKey: String) -> String {
+    "swiftmmkv.change.\(fileKey)"
+  }
+
+  static func notificationName(for configuration: MMKVConfiguration) -> String {
+    let root = StorePaths.normalizedRoot(configuration.directory.path)
+    let dataPath = StorePaths.dataPath(id: configuration.id.rawValue, root: root)
+    let fileKey = StorePaths.md5Hex(StorePaths.metaPath(dataPath: dataPath))
+    return Self.notificationName(forFileKey: fileKey)
+  }
   #if canImport(Darwin)
     private static let queue = DispatchQueue(
       label: "swiftmmkv.external-changes.notifications",

@@ -231,7 +231,8 @@ extension SwiftEngine {
   }
 
   var externalChangeNotificationName: String? {
-    self.store.isMultiProcess ? "swiftmmkv.change.\(self.store.fileKey)" : nil
+    self.store.isMultiProcess
+      ? CrossProcessNotifier.notificationName(forFileKey: self.store.fileKey) : nil
   }
 
   @discardableResult

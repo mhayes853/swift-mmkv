@@ -1,5 +1,5 @@
 import Foundation
-@_spi(Engines) import SwiftMMKV
+@_spi(Engines) @testable import SwiftMMKV
 import Testing
 
 #if canImport(Darwin)
@@ -279,7 +279,7 @@ struct MMKVStoreAutomaticExternalChangesTests {
         mode: .multiProcess,
         externalChanges: .notificationsOnly
       )
-      let name = try #require(store.externalChangeNotificationName)
+      let name = CrossProcessNotifier.notificationName(for: store.configuration)
       let recorder = ChangeRecorder()
       let subscription = store.subscribe(recorder.record)
       defer { subscription.cancel() }
@@ -301,7 +301,7 @@ struct MMKVStoreAutomaticExternalChangesTests {
         mode: .multiProcess,
         externalChanges: .notificationsOnly
       )
-      let name = try #require(writer.externalChangeNotificationName)
+      let name = CrossProcessNotifier.notificationName(for: writer.configuration)
       let counter = DarwinNotificationCounter(name: name)
       defer { counter.cancel() }
 

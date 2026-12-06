@@ -654,11 +654,6 @@ extension MMKVStore {
     self.core.checkContentChanged()
     self.core.operationDidFinish()
   }
-
-  /// Cross-process notification name for this store, if the engine supports it.
-  package var externalChangeNotificationName: String? {
-    self.core.engine.externalChangeNotificationName
-  }
 }
 
 // MARK: - Suspension
