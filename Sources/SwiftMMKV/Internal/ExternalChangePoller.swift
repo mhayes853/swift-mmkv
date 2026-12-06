@@ -18,7 +18,7 @@ final class ExternalChangePoller: @unchecked Sendable {
 
   private struct Entry {
     let intervalNanos: UInt64
-    var nextDeadlineNanos: UInt64
+    var nextDeadline: MonotonicInstant
     let check: @Sendable () -> Void
   }
 
@@ -33,15 +33,7 @@ final class ExternalChangePoller: @unchecked Sendable {
     self.mutex = .allocate(capacity: 1)
     self.cond = .allocate(capacity: 1)
     pthread_mutex_init(self.mutex, nil)
-    #if canImport(Darwin)
-      pthread_cond_init(self.cond, nil)
-    #else
-      var attr = pthread_condattr_t()
-      pthread_condattr_init(&attr)
-      pthread_condattr_setclock(&attr, CLOCK_MONOTONIC)
-      pthread_cond_init(self.cond, &attr)
-      pthread_condattr_destroy(&attr)
-    #endif
+    initializeMonotonicCondition(self.cond)
   }
 
   deinit {
@@ -57,14 +49,16 @@ final class ExternalChangePoller: @unchecked Sendable {
   /// cancel from inside `check` itself (for example, closing a store from a listener). Callers
   /// rely on ``StoreGate`` to drain in-flight checks on suspend or close.
   func add(interval: Duration, check: @escaping @Sendable () -> Void) -> MMKVSubscription {
-    let intervalNanos = Self.nanoseconds(for: interval)
-    let now = Self.monotonicNowNanos()
+    let intervalNanos = interval.clampedNanoseconds(
+      minimum: MMKVConfiguration.ExternalChanges.minimumPollInterval
+    )
+    let now = MonotonicInstant.now()
     pthread_mutex_lock(self.mutex)
     let id = self.nextID
     self.nextID = self.nextID == .max ? 1 : self.nextID + 1
     self.entries[id] = Entry(
       intervalNanos: intervalNanos,
-      nextDeadlineNanos: now &+ intervalNanos,
+      nextDeadline: now.advanced(byNanoseconds: intervalNanos),
       check: check
     )
     if !self.hasStartedThread {
@@ -105,16 +99,15 @@ final class ExternalChangePoller: @unchecked Sendable {
       while self.entries.isEmpty {
         pthread_cond_wait(self.cond, self.mutex)
       }
-      let now = Self.monotonicNowNanos()
+      let now = MonotonicInstant.now()
       var due = [@Sendable () -> Void]()
-      var earliest: UInt64 = .max
+      var earliest = MonotonicInstant.distantFuture
       for (id, entry) in self.entries {
-        if entry.nextDeadlineNanos <= now {
+        if entry.nextDeadline <= now {
           due.append(entry.check)
-          let next = now.addingReportingOverflow(entry.intervalNanos)
-          self.entries[id]?.nextDeadlineNanos = next.overflow ? .max : next.partialValue
-        } else if entry.nextDeadlineNanos < earliest {
-          earliest = entry.nextDeadlineNanos
+          self.entries[id]?.nextDeadline = now.advanced(byNanoseconds: entry.intervalNanos)
+        } else if entry.nextDeadline < earliest {
+          earliest = entry.nextDeadline
         }
       }
       if !due.isEmpty {
@@ -122,45 +115,9 @@ final class ExternalChangePoller: @unchecked Sendable {
         for check in due { check() }
         pthread_mutex_lock(self.mutex)
       } else {
-        self.waitLocked(until: earliest, now: now)
+        waitOnMonotonicCondition(self.cond, mutex: self.mutex, until: earliest, now: now)
       }
     }
-  }
-
-  private func waitLocked(until deadlineNanos: UInt64, now: UInt64) {
-    let maxSeconds = UInt64(Int32.max)
-    #if canImport(Darwin)
-      let waitNanos = deadlineNanos > now ? deadlineNanos - now : 1
-      let seconds = min(waitNanos / 1_000_000_000, maxSeconds)
-      let nanos = seconds == maxSeconds ? 0 : waitNanos % 1_000_000_000
-      var relative = timespec(tv_sec: Int(seconds), tv_nsec: Int(nanos))
-      _ = pthread_cond_timedwait_relative_np(self.cond, self.mutex, &relative)
-    #else
-      let clamped = min(deadlineNanos, maxSeconds * 1_000_000_000)
-      var absolute = timespec(
-        tv_sec: Int(clamped / 1_000_000_000),
-        tv_nsec: Int(clamped % 1_000_000_000)
-      )
-      _ = pthread_cond_timedwait(self.cond, self.mutex, &absolute)
-    #endif
-  }
-
-  private static func monotonicNowNanos() -> UInt64 {
-    var ts = timespec()
-    #if canImport(Darwin)
-      clock_gettime(CLOCK_UPTIME_RAW, &ts)
-    #else
-      clock_gettime(CLOCK_MONOTONIC, &ts)
-    #endif
-    return UInt64(ts.tv_sec) * 1_000_000_000 + UInt64(ts.tv_nsec)
-  }
-
-  private static func nanoseconds(for duration: Duration) -> UInt64 {
-    let (seconds, attoseconds) = max(duration, MMKVConfiguration.ExternalChanges.minimumPollInterval)
-      .components
-    let maxSeconds = Int64(Int32.max)
-    guard seconds < maxSeconds else { return UInt64(maxSeconds) * 1_000_000_000 }
-    return UInt64(max(seconds * 1_000_000_000 + attoseconds / 1_000_000_000, 1_000_000))
   }
 }
 
