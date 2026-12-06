@@ -20,14 +20,13 @@ final class ExternalChangeWatcher: Sendable {
   }
 
   private let engine: any MMKVEngine
-  private let notificationName: String?
   private let pollInterval: Duration?
-  private let publisher: CrossProcessNotifier.Publisher?
+  private let notifier: CrossProcessNotifier?
   private let state = Lock(State())
 
   /// Whether this watcher posts cross-process notifications when local writes occur.
   var postsNotifications: Bool {
-    self.publisher != nil
+    self.notifier != nil
   }
 
   init?(
@@ -37,10 +36,8 @@ final class ExternalChangeWatcher: Sendable {
     guard let notificationName = engine.externalChangeNotificationName else { return nil }
     guard configuration.usesNotifications || configuration.pollInterval != nil else { return nil }
     self.engine = engine
-    self.notificationName = configuration.usesNotifications ? notificationName : nil
     self.pollInterval = configuration.pollInterval
-    self.publisher =
-      configuration.usesNotifications ? CrossProcessNotifier.Publisher(name: notificationName) : nil
+    self.notifier = configuration.usesNotifications ? CrossProcessNotifier(name: notificationName) : nil
   }
 
   /// Attaches the owning store state before the state is exposed to callers.
@@ -50,12 +47,12 @@ final class ExternalChangeWatcher: Sendable {
 
   /// Notifies other processes that this store's files changed.
   func postLocalChange() {
-    self.publisher?.post()
+    self.notifier?.post()
   }
 
   /// Flushes any coalesced cross-process notification immediately.
   func flushPendingPost() {
-    self.publisher?.flush()
+    self.notifier?.flush()
   }
 
   func setHasListeners(_ hasListeners: Bool) {
@@ -73,7 +70,7 @@ final class ExternalChangeWatcher: Sendable {
   /// Stops all watching and flushes any pending write notification before the store closes.
   func close() {
     self.update { $0.isClosed = true }
-    self.publisher?.flush(closing: true)
+    self.notifier?.flush(closing: true)
   }
 
   /// Checks mapped metadata and reloads within one store-lock transaction if it changed, then
@@ -100,9 +97,9 @@ final class ExternalChangeWatcher: Sendable {
         }
       }
     }
-    if let name = self.notificationName {
+    if let notifier = self.notifier {
       self.reconcile(\.notificationSubscription, shouldRun: \.isActive) {
-        CrossProcessNotifier.subscribe(name: name) { [weak self] in
+        notifier.subscribe { [weak self] in
           self?.checkIfChanged(blocking: true)
         }
       }
