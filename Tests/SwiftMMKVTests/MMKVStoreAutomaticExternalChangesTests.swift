@@ -6,6 +6,12 @@ import Testing
   import Darwin
   import Dispatch
   import notify
+#elseif canImport(Android)
+  import Android
+#elseif canImport(Glibc)
+  import Glibc
+#elseif canImport(Musl)
+  import Musl
 #endif
 
 /// Automatic external-change detection (polling and cross-process notifications) on the Swift
@@ -130,11 +136,12 @@ struct MMKVStoreAutomaticExternalChangesTests {
   }
 
   @Test func `NotificationsOnly Does Not Poll`() async throws {
-    // Linked stores use distinct paths, so Darwin notifications posted under one identifier do
-    // not target the other; this verifies no polling timer is running.
+    // Open the writer as `.manual` so it posts no cross-process notifications, verifying that a
+    // `.notificationsOnly` reader runs no polling timer on any platform.
     let (other, store) = try makeLinkedStores(
       mode: .multiProcess,
-      externalChanges: .notificationsOnly
+      externalChanges: .manual,
+      secondExternalChanges: .notificationsOnly
     )
     let recorder = ChangeRecorder()
     let subscription = store.subscribe(recorder.record)
@@ -323,6 +330,104 @@ struct MMKVStoreAutomaticExternalChangesTests {
       try await Task.sleep(for: .milliseconds(5))
       writer.removeAll()
       #expect(await self.waitUntil { counter.count > beforeClear })
+    }
+  #endif
+
+  // MARK: - Linux And Android Push Notifications
+
+  #if os(Linux) || os(Android)
+    @Test func `NotificationsOnly Wakes Immediately On External Writes`() async throws {
+      let (writer, reader) = try makeLinkedStores(
+        mode: .multiProcess,
+        externalChanges: .notificationsOnly
+      )
+      let recorder = ChangeRecorder()
+      let subscription = reader.subscribe(recorder.record)
+      defer { subscription.cancel() }
+
+      // Isolated write from a writer with no local listeners wakes the reader via inotify.
+      #expect(writer.set("pushed", forKey: "greeting"))
+      #expect(await self.waitUntil { recorder.all == [.externalKey("greeting")] })
+      #expect(reader.value(forKey: "greeting", as: String.self) == "pushed")
+
+      // A locked batch wakes the reader after releasing the lock.
+      writer.withExclusiveLock { store in
+        store.set("a", forKey: "k1")
+        store.set("b", forKey: "k2")
+      }
+      #expect(
+        await self.waitUntil {
+          recorder.all.contains(.externalKey("k1")) && recorder.all.contains(.externalKey("k2"))
+        }
+      )
+      #expect(reader.value(forKey: "k1", as: String.self) == "a")
+      #expect(reader.value(forKey: "k2", as: String.self) == "b")
+
+      // `removeAll` without local listeners also wakes the reader.
+      let batchesBeforeClear = recorder.batches.count
+      writer.removeAll()
+      #expect(await self.waitUntil { recorder.batches.count > batchesBeforeClear })
+      #expect(reader.keys.isEmpty)
+    }
+
+    @Test func `NotificationsOnly Wakes Immediately On Direct Metadata Touch`() async throws {
+      let (other, store) = try makeLinkedStores(
+        mode: .multiProcess,
+        externalChanges: .manual,
+        secondExternalChanges: .notificationsOnly
+      )
+      let recorder = ChangeRecorder()
+      let subscription = store.subscribe(recorder.record)
+      defer { subscription.cancel() }
+
+      other.set("touched", forKey: "key")
+      try await Task.sleep(for: .milliseconds(40))
+      #expect(recorder.all.isEmpty)
+
+      let metaPath = CrossProcessNotifier.metaFilePath(for: store.configuration)
+      #expect(utimensat(Int32(AT_FDCWD), metaPath, nil, 0) == 0)
+      #expect(await self.waitUntil { recorder.batches == [[.externalKey("key")]] })
+      #expect(store.value(forKey: "key", as: String.self) == "touched")
+    }
+
+    @Test func `Cancelling One Subscription On Shared Inode Keeps Other Watch Active`()
+      async throws
+    {
+      let (writer, reader) = try makeLinkedStores(
+        mode: .multiProcess,
+        externalChanges: .notificationsOnly
+      )
+      let writerSubscription = writer.subscribe { _ in }
+      let recorder = ChangeRecorder()
+      let readerSubscription = reader.subscribe(recorder.record)
+      defer { readerSubscription.cancel() }
+
+      // Both stores share the same `.crc` inode (and therefore the same inotify watch
+      // descriptor). Cancelling one must not remove the watch for the other.
+      writerSubscription.cancel()
+
+      writer.set("still-watching", forKey: "alive")
+      #expect(await self.waitUntil { recorder.batches == [[.externalKey("alive")]] })
+      #expect(reader.value(forKey: "alive", as: String.self) == "still-watching")
+    }
+
+    @Test func `Closing A Store From Inside An Inotify Listener Does Not Deadlock`() async throws {
+      let (writer, reader) = try makeLinkedStores(
+        mode: .multiProcess,
+        externalChanges: .notificationsOnly
+      )
+      let recorder = ChangeRecorder()
+      let subscription = reader.subscribe { batch in
+        recorder.record(batch)
+        if batch.hasChangeCandidate(forKey: "close-me") {
+          reader.close()
+        }
+      }
+      defer { subscription.cancel() }
+
+      writer.set(true, forKey: "close-me")
+      #expect(await self.waitUntil { reader.isClosed })
+      #expect(recorder.batches == [[.externalKey("close-me")], [.wholeStore(.closed)]])
     }
   #endif
 }

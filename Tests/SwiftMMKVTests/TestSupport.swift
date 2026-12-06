@@ -124,7 +124,8 @@ func makeStore(
 func makeLinkedStores(
   mode: MMKVConfiguration.Mode,
   encryption: MMKVConfiguration.Encryption? = nil,
-  externalChanges: MMKVConfiguration.ExternalChanges = .manual
+  externalChanges: MMKVConfiguration.ExternalChanges = .manual,
+  secondExternalChanges: MMKVConfiguration.ExternalChanges? = nil
 ) throws -> (first: MMKVStore, second: MMKVStore) {
   let rootDirectory = temporaryRootDirectory()
   // The core reports an outside change by identifier alone, so identifiers shared between
@@ -153,7 +154,7 @@ func makeLinkedStores(
       rootDirectory: rootDirectory,
       mode: mode,
       encryption: encryption,
-      externalChanges: externalChanges
+      externalChanges: secondExternalChanges ?? externalChanges
     )
   )
 }

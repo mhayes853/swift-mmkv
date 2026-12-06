@@ -16,6 +16,8 @@ package final class StoreInstance: Sendable {
   /// Stable hash of this store's canonical metadata file path, shared across processes opening
   /// the same files.
   package let fileKey: String
+  /// Path of this store's `.crc` metadata file.
+  package let metaFilePath: String
   package let isMultiProcess: Bool
   package let isReadOnly: Bool
   let state: StoreLock<StoreState>
@@ -25,6 +27,7 @@ package final class StoreInstance: Sendable {
     self.id = state.id
     self.path = state.path
     self.fileKey = StorePaths.md5Hex(state.crcPath)
+    self.metaFilePath = state.crcPath
     self.isMultiProcess = state.isMultiProcess
     self.isReadOnly = state.isReadOnly
     self.state = StoreLock(state)

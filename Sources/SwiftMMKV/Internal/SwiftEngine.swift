@@ -230,9 +230,10 @@ extension SwiftEngine {
     self.store.checkContentChanged()
   }
 
-  var externalChangeNotificationName: String? {
+  var externalChangeTarget: ExternalChangeTarget? {
     self.store.isMultiProcess
-      ? CrossProcessNotifier.notificationName(forFileKey: self.store.fileKey) : nil
+      ? ExternalChangeTarget(fileKey: self.store.fileKey, metaFilePath: self.store.metaFilePath)
+      : nil
   }
 
   @discardableResult

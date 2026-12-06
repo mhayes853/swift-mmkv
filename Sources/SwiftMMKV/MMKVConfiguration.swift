@@ -220,8 +220,8 @@ extension MMKVConfiguration {
   /// posts cross-process notifications whenever notifications are enabled, even without local
   /// listeners, so other processes using this package hear about the writes immediately.
   ///
-  /// Cross-process push notifications use Darwin notifications on Apple platforms. On other
-  /// platforms, automatic detection relies on polling.
+  /// Cross-process push notifications use Darwin notifications on Apple platforms and `inotify`
+  /// on Linux and Android. On other platforms, automatic detection relies on polling.
   public struct ExternalChanges: Sendable, Hashable {
     package static let defaultPollInterval: Duration = .milliseconds(250)
     package static let minimumPollInterval: Duration = .milliseconds(1)

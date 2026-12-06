@@ -34,11 +34,11 @@ final class StoreExternalChangeCoordinator: Sendable {
     engine: any MMKVEngine,
     configuration: MMKVConfiguration.ExternalChanges
   ) {
-    guard let notificationName = engine.externalChangeNotificationName else { return nil }
+    guard let target = engine.externalChangeTarget else { return nil }
     guard configuration.usesNotifications || configuration.pollInterval != nil else { return nil }
     self.engine = engine
     self.pollInterval = configuration.pollInterval
-    self.notifier = configuration.usesNotifications ? CrossProcessNotifier(name: notificationName) : nil
+    self.notifier = configuration.usesNotifications ? CrossProcessNotifier(target: target) : nil
   }
 
   /// Attaches the owning store state before the state is exposed to callers.

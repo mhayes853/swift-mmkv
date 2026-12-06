@@ -95,9 +95,9 @@ protocol MMKVEngine: Sendable {
 
   func checkContentChanged()
 
-  /// Cross-process notification name for this store's files, or `nil` if the engine does not
-  /// support automatic external change watching.
-  var externalChangeNotificationName: String? { get }
+  /// Identifying information for watching this store's files across processes, or `nil` if the
+  /// engine does not support automatic external change watching (or the store is single-process).
+  var externalChangeTarget: ExternalChangeTarget? { get }
 
   /// Checks mapped metadata without taking the file lock, and if it differs reloads within the
   /// same in-process lock. Returns whether a reload check ran.
