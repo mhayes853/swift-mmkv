@@ -76,22 +76,19 @@ final class ExternalChangeWatcher: Sendable {
     self.publisher?.flush(closing: true)
   }
 
-  /// Checks whether mapped metadata changed without taking a file lock, and if so runs a full
-  /// external-change check through the store's gate and delivers any changes to listeners.
+  /// Checks mapped metadata and reloads within one store-lock transaction if it changed, then
+  /// delivers any noticed changes to listeners.
   func checkIfChanged(blocking: Bool) {
-    guard let storeState = self.state.withLock({ $0.storeState }) else { return }
-    let mayHaveChanged: Bool
-    if let pass = storeState.gate.enterPassive() {
-      defer { storeState.gate.leave(pass) }
-      mayHaveChanged = self.engine.hasExternalChangesHint(blocking: blocking)
-    } else {
+    guard let storeState = self.state.withLock({ $0.storeState }),
+      let pass = storeState.gate.enter()
+    else {
       return
     }
-    guard mayHaveChanged else { return }
-    guard let pass = storeState.gate.enter() else { return }
-    self.engine.checkContentChanged()
+    let didCheck = self.engine.checkContentChangedIfNeeded(blocking: blocking)
     storeState.gate.leave(pass)
-    storeState.deliverChanges()
+    if didCheck {
+      storeState.deliverChanges()
+    }
   }
 
   private func update(_ mutate: (inout State) -> Void) {

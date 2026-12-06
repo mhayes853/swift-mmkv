@@ -132,21 +132,6 @@ final class StoreGate: @unchecked Sendable {
     return ThreadGateScopes.current.isInside(self) ? .inside : nil
   }
 
-  /// Begins a lock-free check that never takes the file lock, so it does not join any
-  /// ``ExpiringActivity``, while still letting ``suspend()`` and ``close(_:)`` wait for it to
-  /// finish before returning or freeing the instance.
-  ///
-  /// - Returns: `nil` if the store is suspended or closed. Otherwise the caller must pass the
-  ///   returned token to ``leave(_:)`` when done.
-  func enterPassive() -> Pass? {
-    mmkv_atomic_add(self.underWay, 1)
-    guard mmkv_atomic_load(self.isTurningAway) == 0 else {
-      self.uncount()
-      return nil
-    }
-    return .counted
-  }
-
   /// Joins the gate's activity, if it still has one, on behalf of an operation that has been
   /// counted. A suspension waits for the operation meanwhile.
   ///

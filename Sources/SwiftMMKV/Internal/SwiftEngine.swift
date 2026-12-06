@@ -234,8 +234,9 @@ extension SwiftEngine {
     self.store.isMultiProcess ? "swiftmmkv.change.\(self.store.fileKey)" : nil
   }
 
-  func hasExternalChangesHint(blocking: Bool) -> Bool {
-    self.store.hasExternalChangesHint(blocking: blocking)
+  @discardableResult
+  func checkContentChangedIfNeeded(blocking: Bool) -> Bool {
+    self.store.checkContentChangedIfNeeded(blocking: blocking)
   }
 
   func trackChangedKeys(loading: Bool) {

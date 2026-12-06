@@ -718,28 +718,39 @@ extension StoreInstance {
     self.withState { $0.checkLoadData() }
   }
 
-  /// Whether the store's mapped metadata differs from what this instance last loaded, checked
-  /// without taking the file lock.
+  /// Checks whether the store's mapped metadata differs from what this instance last loaded,
+  /// and if so acquires the shared file lock and reloads within the same in-process lock.
   ///
-  /// A `true` result is only a hint: a concurrent writer may be partway through updating the
-  /// metadata. Call ``checkContentChanged()`` to take the shared file lock and verify.
+  /// When the metadata is unchanged, no file lock is taken.
   ///
   /// - Parameter blocking: Whether to wait for the in-process store lock if another thread is
   ///   currently using the store. Pass `false` from a shared poller so one busy store never
   ///   stalls others.
-  package func hasExternalChangesHint(blocking: Bool = false) -> Bool {
+  /// - Returns: Whether the store reloaded (or attempted to reload) because the metadata differed.
+  @discardableResult
+  package func checkContentChangedIfNeeded(blocking: Bool = false) -> Bool {
     guard self.isMultiProcess else { return false }
-    let check: (inout StoreState) -> Bool = { state in
-      guard !state.needLoadFromFile, state.metaFile.isFileValid, let memory = state.metaFile.memory
-      else {
-        return false
+    let body:
+      (inout StoreState) -> (
+        didCheck: Bool,
+        pending: (handler: @Sendable (ContentChange) -> Void, change: ContentChange)?
+      ) = { state in
+        guard !state.needLoadFromFile, state.metaFile.isFileValid,
+          let memory = state.metaFile.memory,
+          !MetaInfo.Summary(reading: memory).describes(state.metaInfo)
+        else {
+          return (false, nil)
+        }
+        state.checkLoadData()
+        state.buildChangeTrackerIfNeeded()
+        return (true, state.takePendingContentChange())
       }
-      return !MetaInfo.Summary(reading: memory).describes(state.metaInfo)
+    let (didCheck, pending) =
+      blocking ? self.state.withLock(body) : (self.state.tryWithLock(body) ?? (false, nil))
+    if let pending {
+      pending.handler(pending.change)
     }
-    if blocking {
-      return self.state.withLock(check)
-    }
-    return self.state.tryWithLock(check) ?? false
+    return didCheck
   }
 
   /// Whether the store's file records when each key expires (`isExpirationEnabled`).

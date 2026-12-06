@@ -99,9 +99,10 @@ protocol MMKVEngine: Sendable {
   /// support automatic external change watching.
   var externalChangeNotificationName: String? { get }
 
-  /// Whether the store's mapped metadata appears to differ from what this instance last loaded,
-  /// checked without taking the file lock.
-  func hasExternalChangesHint(blocking: Bool) -> Bool
+  /// Checks mapped metadata without taking the file lock, and if it differs reloads within the
+  /// same in-process lock. Returns whether a reload check ran.
+  @discardableResult
+  func checkContentChangedIfNeeded(blocking: Bool) -> Bool
 
   /// Starts reporting which keys another process changes, where the engine can tell. Only the
   /// Swift engine can, and only for a multi-process store. Until this is called, and for any
