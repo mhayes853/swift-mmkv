@@ -13,35 +13,24 @@
 ///
 /// The thread is created lazily when the first store registers, sleeps with zero CPU usage when
 /// no store is registered, and uses a monotonic clock so wall-clock jumps never stall or flood it.
-final class ExternalChangePoller: @unchecked Sendable {
+final class ExternalChangePoller: Sendable {
   static let shared = ExternalChangePoller()
 
-  private struct Entry {
+  private struct Entry: Sendable {
     let intervalNanos: UInt64
     var nextDeadline: MonotonicInstant
     let check: @Sendable () -> Void
   }
 
-  private let mutex: UnsafeMutablePointer<pthread_mutex_t>
-  private let cond: UnsafeMutablePointer<pthread_cond_t>
-  // Guarded by `mutex`.
-  private var nextID: UInt64 = 1
-  private var entries = [UInt64: Entry]()
-  private var hasStartedThread = false
-
-  private init() {
-    self.mutex = .allocate(capacity: 1)
-    self.cond = .allocate(capacity: 1)
-    pthread_mutex_init(self.mutex, nil)
-    initializeMonotonicCondition(self.cond)
+  private struct State: Sendable {
+    var nextID: UInt64 = 1
+    var entries = [UInt64: Entry]()
+    var hasStartedThread = false
   }
 
-  deinit {
-    pthread_cond_destroy(self.cond)
-    pthread_mutex_destroy(self.mutex)
-    self.cond.deallocate()
-    self.mutex.deallocate()
-  }
+  private let state = ConditionLock(State())
+
+  private init() {}
 
   /// Registers `check` to run every `interval` until the returned subscription is cancelled.
   ///
@@ -53,29 +42,30 @@ final class ExternalChangePoller: @unchecked Sendable {
       minimum: MMKVConfiguration.ExternalChanges.minimumPollInterval
     )
     let now = MonotonicInstant.now()
-    pthread_mutex_lock(self.mutex)
-    let id = self.nextID
-    self.nextID = self.nextID == .max ? 1 : self.nextID + 1
-    self.entries[id] = Entry(
-      intervalNanos: intervalNanos,
-      nextDeadline: now.advanced(byNanoseconds: intervalNanos),
-      check: check
-    )
-    if !self.hasStartedThread {
-      self.hasStartedThread = true
-      self.startThread()
+    let id = self.state.withLock { state, condition -> UInt64 in
+      let id = state.nextID
+      state.nextID = state.nextID == .max ? 1 : state.nextID + 1
+      state.entries[id] = Entry(
+        intervalNanos: intervalNanos,
+        nextDeadline: now.advanced(byNanoseconds: intervalNanos),
+        check: check
+      )
+      if !state.hasStartedThread {
+        state.hasStartedThread = true
+        self.startThread()
+      }
+      condition.signal()
+      return id
     }
-    pthread_cond_signal(self.cond)
-    pthread_mutex_unlock(self.mutex)
     return MMKVSubscription { self.remove(id) }
   }
 
   private func remove(_ id: UInt64) {
-    pthread_mutex_lock(self.mutex)
-    if self.entries.removeValue(forKey: id) != nil {
-      pthread_cond_signal(self.cond)
+    self.state.withLock { state, condition in
+      if state.entries.removeValue(forKey: id) != nil {
+        condition.signal()
+      }
     }
-    pthread_mutex_unlock(self.mutex)
   }
 
   private func startThread() {
@@ -94,29 +84,28 @@ final class ExternalChangePoller: @unchecked Sendable {
   }
 
   fileprivate func runLoop() {
-    pthread_mutex_lock(self.mutex)
     while true {
-      while self.entries.isEmpty {
-        pthread_cond_wait(self.cond, self.mutex)
-      }
-      let now = MonotonicInstant.now()
-      var due = [@Sendable () -> Void]()
-      var earliest = MonotonicInstant.distantFuture
-      for (id, entry) in self.entries {
-        if entry.nextDeadline <= now {
-          due.append(entry.check)
-          self.entries[id]?.nextDeadline = now.advanced(byNanoseconds: entry.intervalNanos)
-        } else if entry.nextDeadline < earliest {
-          earliest = entry.nextDeadline
+      let due: [@Sendable () -> Void] = self.state.withLock { state, condition in
+        while state.entries.isEmpty {
+          condition.wait()
         }
+        let now = MonotonicInstant.now()
+        var due = [@Sendable () -> Void]()
+        var earliest = MonotonicInstant.distantFuture
+        for (id, entry) in state.entries {
+          if entry.nextDeadline <= now {
+            due.append(entry.check)
+            state.entries[id]?.nextDeadline = now.advanced(byNanoseconds: entry.intervalNanos)
+          } else if entry.nextDeadline < earliest {
+            earliest = entry.nextDeadline
+          }
+        }
+        if due.isEmpty {
+          condition.wait(until: earliest, now: now)
+        }
+        return due
       }
-      if !due.isEmpty {
-        pthread_mutex_unlock(self.mutex)
-        for check in due { check() }
-        pthread_mutex_lock(self.mutex)
-      } else {
-        waitOnMonotonicCondition(self.cond, mutex: self.mutex, until: earliest, now: now)
-      }
+      for check in due { check() }
     }
   }
 }
