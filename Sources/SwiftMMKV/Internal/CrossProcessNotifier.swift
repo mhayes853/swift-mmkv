@@ -213,7 +213,9 @@ final class CrossProcessNotifier: Sendable {
       if handlers.isEmpty {
         state.handlersByWD.removeValue(forKey: wd)
         if state.inotifyFD >= 0 {
-          _ = inotify_rm_watch(state.inotifyFD, wd)
+          // Bionic declares `inotify_rm_watch`'s watch descriptor as `uint32_t`, while glibc
+          // declares it as `int`; `wd` is always non-negative.
+          _ = inotify_rm_watch(state.inotifyFD, numericCast(wd))
         }
       } else {
         state.handlersByWD[wd] = handlers
