@@ -732,8 +732,8 @@ extension StoreInstance {
     guard self.isMultiProcess else { return false }
     let body:
       (inout StoreState) -> (
-        didCheck: Bool,
-        pending: (handler: @Sendable (ContentChange) -> Void, change: ContentChange)?
+        Bool,
+        (handler: @Sendable (ContentChange) -> Void, change: ContentChange)?
       ) = { state in
         guard !state.needLoadFromFile, state.metaFile.isFileValid,
           let memory = state.metaFile.memory,
