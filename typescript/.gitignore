@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-test/
+build/
+*.tsbuildinfo
+packages/node-swiftmmkv/native/build/
+packages/node-swiftmmkv/lib/
