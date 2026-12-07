@@ -43,7 +43,9 @@ test('C++ JSI HostObject registers every function declared in swiftmmkv.h', () =
 
   const cppSource = fs.readFileSync(hostObjectPath, 'utf8');
   const registered = new Set<string>();
-  for (const match of cppSource.matchAll(/add\(\s*"(swiftmmkv_[a-z0-9_]+)"/g)) {
+  for (const match of cppSource.matchAll(
+    /add(?:Store(?:Op|Set|Get))?(?:<[^>]+>)?\(\s*"(swiftmmkv_[a-z0-9_]+)"/g,
+  )) {
     if (match[1]) registered.add(match[1]);
   }
 
