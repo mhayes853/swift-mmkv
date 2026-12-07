@@ -99,7 +99,9 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-function keyNameOf(key: string | MMKVKey<unknown>): string {
+type NamedMMKVKey = { readonly name: string; readonly [KEY_READ]: unknown };
+
+function keyNameOf(key: string | NamedMMKVKey): string {
   return typeof key === 'string' ? key : key.name;
 }
 
@@ -343,7 +345,7 @@ export class MMKVStore implements Iterable<string>, Disposable {
 
   // MARK: - Keys, iteration & removal
 
-  contains(key: string | MMKVKey<unknown>): boolean {
+  contains(key: string | NamedMMKVKey): boolean {
     return this.#raw.swiftmmkv_store_contains(this.#handle, keyNameOf(key));
   }
 
@@ -368,7 +370,7 @@ export class MMKVStore implements Iterable<string>, Disposable {
     return this.#raw.swiftmmkv_store_keys(this.#handle)[Symbol.iterator]();
   }
 
-  remove(key: string | MMKVKey<unknown>): boolean {
+  remove(key: string | NamedMMKVKey): boolean {
     return this.#raw.swiftmmkv_store_remove(this.#handle, keyNameOf(key));
   }
 
@@ -402,7 +404,11 @@ export class MMKVStore implements Iterable<string>, Disposable {
   // MARK: - Exclusive access & atomic update
 
   withExclusiveLock<T>(
-    body: [T] extends [PromiseLike<unknown>] ? never : (store: MMKVStore) => T,
+    body: [T] extends [never]
+      ? (store: MMKVStore) => T
+      : [T] extends [PromiseLike<unknown>]
+        ? never
+        : (store: MMKVStore) => T,
   ): LockResult<T> {
     const acquired = this.#raw.swiftmmkv_store_lock_exclusive(this.#handle);
     if (!acquired) {
@@ -493,7 +499,7 @@ export class MMKVStore implements Iterable<string>, Disposable {
   }
 
   subscribeKey(
-    key: string | MMKVKey<unknown>,
+    key: string | NamedMMKVKey,
     listener: (batch: ChangeBatch) => void,
   ): Subscription {
     const handle = this.#raw.swiftmmkv_store_subscribe_key(
