@@ -22,50 +22,7 @@ import {
   type SwiftMMKVRaw,
 } from './raw.js';
 
-export type MMKVStatus =
-  | 'open-failed'
-  | 'invalid-encryption-key'
-  | 'rekey-failed'
-  | 'store-is-open'
-  | 'stores-are-open'
-  | 'directory-unreadable'
-  | 'store-is-suspended'
-  | 'invalid-argument'
-  | 'backup-failed'
-  | 'restore-failed'
-  | 'stores-not-backed-up'
-  | 'stores-not-restored'
-  | 'backup-invalid'
-  | 'backup-is-store-directory'
-  | 'write-failed'
-  | 'app-group-container-unavailable'
-  | 'disable-expiry-failed'
-  | 'unknown-error'
-  | 'store-is-closed';
-
-const RAW_TO_STATUS: Readonly<Record<number, MMKVStatus>> = {
-  [SWIFTMMKV_OPEN_FAILED]: 'open-failed',
-  [SWIFTMMKV_INVALID_ENCRYPTION_KEY]: 'invalid-encryption-key',
-  [SWIFTMMKV_REKEY_FAILED]: 'rekey-failed',
-  [SWIFTMMKV_STORE_IS_OPEN]: 'store-is-open',
-  [SWIFTMMKV_STORES_ARE_OPEN]: 'stores-are-open',
-  [SWIFTMMKV_DIRECTORY_UNREADABLE]: 'directory-unreadable',
-  [SWIFTMMKV_STORE_IS_SUSPENDED]: 'store-is-suspended',
-  [SWIFTMMKV_INVALID_ARGUMENT]: 'invalid-argument',
-  [SWIFTMMKV_BACKUP_FAILED]: 'backup-failed',
-  [SWIFTMMKV_RESTORE_FAILED]: 'restore-failed',
-  [SWIFTMMKV_STORES_NOT_BACKED_UP]: 'stores-not-backed-up',
-  [SWIFTMMKV_STORES_NOT_RESTORED]: 'stores-not-restored',
-  [SWIFTMMKV_BACKUP_INVALID]: 'backup-invalid',
-  [SWIFTMMKV_BACKUP_IS_STORE_DIRECTORY]: 'backup-is-store-directory',
-  [SWIFTMMKV_WRITE_FAILED]: 'write-failed',
-  [SWIFTMMKV_APP_GROUP_CONTAINER_UNAVAILABLE]: 'app-group-container-unavailable',
-  [SWIFTMMKV_DISABLE_EXPIRY_FAILED]: 'disable-expiry-failed',
-  [SWIFTMMKV_UNKNOWN_ERROR]: 'unknown-error',
-  [SWIFTMMKV_STORE_IS_CLOSED]: 'store-is-closed',
-};
-
-const STATUS_TO_RAW: Readonly<Record<MMKVStatus, number>> = {
+const STATUS_TO_RAW = {
   'open-failed': SWIFTMMKV_OPEN_FAILED,
   'invalid-encryption-key': SWIFTMMKV_INVALID_ENCRYPTION_KEY,
   'rekey-failed': SWIFTMMKV_REKEY_FAILED,
@@ -85,10 +42,16 @@ const STATUS_TO_RAW: Readonly<Record<MMKVStatus, number>> = {
   'disable-expiry-failed': SWIFTMMKV_DISABLE_EXPIRY_FAILED,
   'unknown-error': SWIFTMMKV_UNKNOWN_ERROR,
   'store-is-closed': SWIFTMMKV_STORE_IS_CLOSED,
-};
+} as const;
+
+export type MMKVStatus = keyof typeof STATUS_TO_RAW;
+
+const RAW_TO_STATUS = new Map<number, MMKVStatus>(
+  (Object.entries(STATUS_TO_RAW) as [MMKVStatus, number][]).map(([status, code]) => [code, status]),
+);
 
 export function statusFromRaw(rawStatus: number): MMKVStatus {
-  return RAW_TO_STATUS[rawStatus] ?? 'unknown-error';
+  return RAW_TO_STATUS.get(rawStatus) ?? 'unknown-error';
 }
 
 export function rawFromStatus(status: MMKVStatus): number {
@@ -110,10 +73,7 @@ export class MMKVError extends Error {
 }
 
 export function throwIfNotOk(raw: SwiftMMKVRaw, status: number): void {
-  if (status === SWIFTMMKV_OK) {
-    return;
-  }
+  if (status === SWIFTMMKV_OK) return;
   const code = statusFromRaw(status);
-  const message = raw.swiftmmkv_status_message(status) || `SwiftMMKV error (${status})`;
-  throw new MMKVError(code, message, status);
+  throw new MMKVError(code, raw.swiftmmkv_status_message(status) || `SwiftMMKV error (${status})`, status);
 }

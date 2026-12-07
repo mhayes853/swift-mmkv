@@ -37,17 +37,11 @@ export interface ChangesOptions {
 export function createSubscription(onCancel: () => void): Subscription {
   let cancelled = false;
   const cancel = (): void => {
-    if (cancelled) {
-      return;
-    }
+    if (cancelled) return;
     cancelled = true;
     onCancel();
   };
-  return {
-    cancel,
-    remove: cancel,
-    [DISPOSE]: cancel,
-  };
+  return { cancel, remove: cancel, [DISPOSE]: cancel };
 }
 
 export interface BatchStoreAccess extends KeyValueReader {
@@ -61,7 +55,6 @@ export function createChangeBatch(
 ): ChangeBatch {
   const keys = Object.freeze([...rawBatch.keys]);
   const isExternal = rawBatch.isExternal;
-
   return {
     keys,
     isExternal,
@@ -79,10 +72,7 @@ export function createChangeBatch(
     getStrings: (key) => store.getStrings(key),
     getJSON<T>(key: string, options?: SchemaJsonKeyOptions<T> | JsonKeyOptions<T>): T | undefined {
       const raw = store.getString(key);
-      if (raw === undefined) {
-        return undefined;
-      }
-      return decodeJsonString<T>(raw, options);
+      return raw === undefined ? undefined : decodeJsonString<T>(raw, options);
     },
     get<T>(key: MMKVKey<T, boolean, boolean>) {
       return key[KEY_READ](store) as T;
@@ -90,113 +80,71 @@ export function createChangeBatch(
   };
 }
 
-/**
- * Coalescing `AsyncIterable<ChangeBatch>` over a store subscription.
- * If the consumer falls behind, pending batches coalesce into one batch keeping every key once.
- * Ends when the store closes or `signal` aborts.
- */
-export function createChangesAsyncIterable(
-  store: BatchStoreAccess & { readonly isClosed: boolean },
+/** Shared subscription/abort/wake-up driver for both `changes()` and `values()`. */
+function createSubscriptionAsyncIterable<T>(
+  store: { readonly isClosed: boolean },
   subscribe: (listener: (batch: ChangeBatch) => void) => Subscription,
+  createHandlers: () => {
+    onEvent(batch: ChangeBatch, finish: () => void): void;
+    takePending(): { readonly has: true; readonly value: T } | { readonly has: false };
+    clearPending(): void;
+  },
   options?: ChangesOptions,
-): AsyncIterable<ChangeBatch> {
+): AsyncIterable<T> {
   return {
-    [Symbol.asyncIterator](): AsyncIterator<ChangeBatch> {
+    [Symbol.asyncIterator](): AsyncIterator<T> {
       const signal = options?.signal;
       if (signal?.aborted || store.isClosed) {
-        return {
-          async next() {
-            return { done: true, value: undefined };
-          },
-          async return() {
-            return { done: true, value: undefined };
-          },
-        };
+        const done = () => Promise.resolve({ done: true as const, value: undefined });
+        return { next: done, return: done };
       }
 
+      const handlers = createHandlers();
       let done = false;
-      let pendingKeys: Set<string> | null = null;
-      let pendingExternal = false;
-      let hasPending = false;
-      let waiter: ((result: IteratorResult<ChangeBatch>) => void) | null = null;
+      let wake: (() => void) | null = null;
 
-      const finish = (): void => {
-        if (done) {
-          return;
-        }
-        done = true;
-        sub.cancel();
-        if (signal) {
-          signal.removeEventListener('abort', onAbort);
-        }
-        if (waiter) {
-          const resolve = waiter;
-          waiter = null;
-          resolve({ done: true, value: undefined });
-        }
+      const notifyWaiter = (): void => {
+        const fn = wake;
+        wake = null;
+        fn?.();
       };
 
-      const onAbort = (): void => {
-        finish();
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        sub.cancel();
+        signal?.removeEventListener('abort', finish);
+        notifyWaiter();
       };
 
       const sub = subscribe((batch) => {
-        if (done) {
-          return;
-        }
-        const closedNow = store.isClosed;
-        if (waiter) {
-          const resolve = waiter;
-          waiter = null;
-          resolve({ done: false, value: batch });
-          if (closedNow) {
-            finish();
-          }
-          return;
-        }
-        if (!pendingKeys) {
-          pendingKeys = new Set();
-        }
-        for (const k of batch.keys) {
-          pendingKeys.add(k);
-        }
-        pendingExternal = pendingExternal || batch.isExternal;
-        hasPending = true;
-        if (closedNow) {
-          done = true;
-          sub.cancel();
-          if (signal) {
-            signal.removeEventListener('abort', onAbort);
-          }
-        }
+        if (done) return;
+        handlers.onEvent(batch, finish);
+        notifyWaiter();
       });
 
-      if (signal) {
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
+      signal?.addEventListener('abort', finish, { once: true });
 
       return {
-        next(): Promise<IteratorResult<ChangeBatch>> {
-          if (hasPending) {
-            const batch = createChangeBatch(store, {
-              keys: pendingKeys ? [...pendingKeys] : [],
-              isExternal: pendingExternal,
+        async next(): Promise<IteratorResult<T>> {
+          while (true) {
+            try {
+              const pending = handlers.takePending();
+              if (pending.has) {
+                return { done: false, value: pending.value };
+              }
+            } catch (err) {
+              finish();
+              throw err;
+            }
+            if (done) return { done: true, value: undefined };
+            await new Promise<void>((resolve) => {
+              wake = resolve;
             });
-            pendingKeys = null;
-            pendingExternal = false;
-            hasPending = false;
-            return Promise.resolve({ done: false, value: batch });
           }
-          if (done) {
-            return Promise.resolve({ done: true, value: undefined });
-          }
-          return new Promise<IteratorResult<ChangeBatch>>((resolve) => {
-            waiter = resolve;
-          });
         },
-        return(): Promise<IteratorResult<ChangeBatch>> {
-          hasPending = false;
-          pendingKeys = null;
+        return(): Promise<IteratorResult<T>> {
+          handlers.clearPending();
           finish();
           return Promise.resolve({ done: true, value: undefined });
         },
@@ -205,106 +153,79 @@ export function createChangesAsyncIterable(
   };
 }
 
-/**
- * Latest-value `AsyncIterable` for a typed key.
- * Yields the current value immediately, then after each change to the key.
- * Ends when the store closes, `signal` aborts, or decoding throws.
- */
+/** Coalescing `AsyncIterable<ChangeBatch>` that keeps every changed key without dropping under backpressure. */
+export function createChangesAsyncIterable(
+  store: BatchStoreAccess & { readonly isClosed: boolean },
+  subscribe: (listener: (batch: ChangeBatch) => void) => Subscription,
+  options?: ChangesOptions,
+): AsyncIterable<ChangeBatch> {
+  return createSubscriptionAsyncIterable<ChangeBatch>(
+    store,
+    subscribe,
+    () => {
+      let pendingKeys: Set<string> | null = null;
+      let pendingExternal = false;
+      let hasPending = false;
+      return {
+        onEvent(batch, finish) {
+          if (!pendingKeys) pendingKeys = new Set();
+          for (const k of batch.keys) pendingKeys.add(k);
+          pendingExternal = pendingExternal || batch.isExternal;
+          hasPending = true;
+          if (store.isClosed) finish();
+        },
+        takePending() {
+          if (!hasPending) return { has: false };
+          const value = createChangeBatch(store, {
+            keys: pendingKeys ? [...pendingKeys] : [],
+            isExternal: pendingExternal,
+          });
+          pendingKeys = null;
+          pendingExternal = false;
+          hasPending = false;
+          return { has: true, value };
+        },
+        clearPending() {
+          pendingKeys = null;
+          pendingExternal = false;
+          hasPending = false;
+        },
+      };
+    },
+    options,
+  );
+}
+
+/** Latest-value `AsyncIterable` for a typed key: yields immediately, then after each change. */
 export function createValuesAsyncIterable<T>(
   store: BatchStoreAccess & { readonly isClosed: boolean },
   key: MMKVKey<T, boolean, boolean>,
   subscribeKey: (name: string, listener: (batch: ChangeBatch) => void) => Subscription,
   options?: ChangesOptions,
 ): AsyncIterable<T> {
-  return {
-    [Symbol.asyncIterator](): AsyncIterator<T> {
-      const signal = options?.signal;
-      if (signal?.aborted || store.isClosed) {
-        return {
-          async next() {
-            return { done: true, value: undefined };
-          },
-          async return() {
-            return { done: true, value: undefined };
-          },
-        };
-      }
-
-      let done = false;
-      let dirty = true; // yield initial value right away
-      let waiter: (() => void) | null = null;
-
-      const wake = (): void => {
-        if (waiter) {
-          const resolve = waiter;
-          waiter = null;
-          resolve();
-        }
-      };
-
-      const finish = (): void => {
-        if (done) {
-          return;
-        }
-        done = true;
-        sub.cancel();
-        if (signal) {
-          signal.removeEventListener('abort', onAbort);
-        }
-        wake();
-      };
-
-      const onAbort = (): void => {
-        finish();
-      };
-
-      const sub = subscribeKey(key.name, () => {
-        if (done) {
-          return;
-        }
-        if (store.isClosed) {
-          finish();
-          return;
-        }
-        dirty = true;
-        wake();
-      });
-
-      if (signal) {
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-
+  return createSubscriptionAsyncIterable<T>(
+    store,
+    (listener) => subscribeKey(key.name, listener),
+    () => {
+      let dirty = true;
       return {
-        async next(): Promise<IteratorResult<T>> {
-          while (true) {
-            if (dirty) {
-              dirty = false;
-              if (store.isClosed) {
-                finish();
-                return { done: true, value: undefined };
-              }
-              try {
-                const value = key[KEY_READ](store) as T;
-                return { done: false, value };
-              } catch (err) {
-                finish();
-                throw err;
-              }
-            }
-            if (done) {
-              return { done: true, value: undefined };
-            }
-            await new Promise<void>((resolve) => {
-              waiter = resolve;
-            });
+        onEvent(_batch, finish) {
+          if (store.isClosed) {
+            finish();
+            return;
           }
+          dirty = true;
         },
-        async return(): Promise<IteratorResult<T>> {
+        takePending() {
+          if (!dirty || store.isClosed) return { has: false };
           dirty = false;
-          finish();
-          return { done: true, value: undefined };
+          return { has: true, value: key[KEY_READ](store) as T };
+        },
+        clearPending() {
+          dirty = false;
         },
       };
     },
-  };
+    options,
+  );
 }

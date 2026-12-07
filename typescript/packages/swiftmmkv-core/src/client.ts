@@ -54,19 +54,10 @@ export type TemporaryOpenOptions = Omit<OpenOptions, 'directory' | 'mode'> & {
 };
 
 /** `react-native-mmkv` v4 compatible configuration accepted by `createMMKV()`. */
-export interface MMKVConfiguration {
-  readonly id?: string;
+export interface MMKVConfiguration extends Omit<OpenOptions, 'directory' | 'mode'> {
   readonly path?: string;
   readonly encryptionKey?: string;
   readonly mode?: Mode;
-  readonly readOnly?: boolean;
-  readonly encryption?: Encryption;
-  readonly expectedCapacity?: number;
-  readonly recovery?: Recovery;
-  readonly fileProtection?: FileProtection;
-  readonly compareBeforeSet?: boolean;
-  readonly itemSizeLimit?: number;
-  readonly defaultExpiry?: Expiry;
 }
 
 export interface ClientBackendOptions {
@@ -86,53 +77,30 @@ export interface SwiftMMKVClient {
   subscribeToIntegrityFailures(listener: (failure: IntegrityFailure) => void): Subscription;
 }
 
-function encodeMode(mode: Mode): number {
-  switch (mode) {
-    case 'single-process':
-      return SWIFTMMKV_MODE_SINGLE_PROCESS;
-    case 'multi-process':
-      return SWIFTMMKV_MODE_MULTI_PROCESS;
-    default:
-      // Let C reject unknown values with SWIFTMMKV_INVALID_ARGUMENT.
-      return -1;
-  }
-}
+const MODE_RAW: Record<Mode, number> = {
+  'single-process': SWIFTMMKV_MODE_SINGLE_PROCESS,
+  'multi-process': SWIFTMMKV_MODE_MULTI_PROCESS,
+};
 
-function encodeRecovery(recovery: Recovery): number {
-  switch (recovery) {
-    case 'discard':
-      return SWIFTMMKV_RECOVERY_DISCARD;
-    case 'recover':
-      return SWIFTMMKV_RECOVERY_RECOVER;
-    default:
-      return -1;
-  }
-}
+const RECOVERY_RAW: Record<Recovery, number> = {
+  discard: SWIFTMMKV_RECOVERY_DISCARD,
+  recover: SWIFTMMKV_RECOVERY_RECOVER,
+};
 
-function encodeFileProtection(protection: FileProtection): number {
-  switch (protection) {
-    case 'complete-until-first-user-authentication':
-      return SWIFTMMKV_FILE_PROTECTION_COMPLETE_UNTIL_FIRST_USER_AUTHENTICATION;
-    case 'none':
-      return SWIFTMMKV_FILE_PROTECTION_NONE;
-    case 'unchanged':
-      return SWIFTMMKV_FILE_PROTECTION_UNCHANGED;
-    default:
-      return -1;
-  }
-}
+const FILE_PROTECTION_RAW: Record<FileProtection, number> = {
+  'complete-until-first-user-authentication':
+    SWIFTMMKV_FILE_PROTECTION_COMPLETE_UNTIL_FIRST_USER_AUTHENTICATION,
+  none: SWIFTMMKV_FILE_PROTECTION_NONE,
+  unchanged: SWIFTMMKV_FILE_PROTECTION_UNCHANGED,
+};
 
 function applyOptionalConfig(
   raw: SwiftMMKVRaw,
   config: ConfigurationHandle,
   options: Omit<OpenOptions, 'directory' | 'mode'>,
 ): void {
-  if (options.id !== undefined) {
-    raw.swiftmmkv_configuration_set_id(config, options.id);
-  }
-  if (options.readOnly !== undefined) {
-    raw.swiftmmkv_configuration_set_read_only(config, options.readOnly);
-  }
+  if (options.id !== undefined) raw.swiftmmkv_configuration_set_id(config, options.id);
+  if (options.readOnly !== undefined) raw.swiftmmkv_configuration_set_read_only(config, options.readOnly);
   if (options.encryption !== undefined) {
     const { cipher, keyBytes } = encodeEncryption(options.encryption);
     raw.swiftmmkv_configuration_set_encryption(config, cipher, keyBytes);
@@ -141,12 +109,12 @@ function applyOptionalConfig(
     raw.swiftmmkv_configuration_set_expected_capacity(config, options.expectedCapacity);
   }
   if (options.recovery !== undefined) {
-    raw.swiftmmkv_configuration_set_recovery(config, encodeRecovery(options.recovery));
+    raw.swiftmmkv_configuration_set_recovery(config, RECOVERY_RAW[options.recovery] ?? -1);
   }
   if (options.fileProtection !== undefined) {
     raw.swiftmmkv_configuration_set_file_protection(
       config,
-      encodeFileProtection(options.fileProtection),
+      FILE_PROTECTION_RAW[options.fileProtection] ?? -1,
     );
   }
   if (options.compareBeforeSet !== undefined) {
@@ -156,136 +124,90 @@ function applyOptionalConfig(
     raw.swiftmmkv_configuration_set_item_size_limit(config, options.itemSizeLimit);
   }
   if (options.defaultExpiry !== undefined) {
-    raw.swiftmmkv_configuration_set_default_expiry(
-      config,
-      encodeExpiry(raw, options.defaultExpiry),
-    );
+    raw.swiftmmkv_configuration_set_default_expiry(config, encodeExpiry(raw, options.defaultExpiry));
   }
 }
 
-/**
- * Binds the full idiomatic TypeScript API to a `SwiftMMKVRaw` backend.
- * Verifies ABI compatibility immediately.
- */
+/** Binds the full idiomatic TypeScript API to a `SwiftMMKVRaw` backend and checks ABI version. */
 export function createSwiftMMKV(
   raw: SwiftMMKVRaw,
   backendOptions?: ClientBackendOptions,
 ): SwiftMMKVClient {
   assertBackendCompatible(raw);
 
-  const log = createLogController(raw);
-  const subscribeToIntegrityFailures = createIntegrityFailureSubscriber(raw);
-
   const resolveDefaultDir = (explicitPath: string | undefined): string => {
-    if (explicitPath !== undefined) {
-      return explicitPath;
-    }
-    if (backendOptions?.defaultDirectory) {
-      return backendOptions.defaultDirectory();
-    }
+    if (explicitPath !== undefined) return explicitPath;
+    if (backendOptions?.defaultDirectory) return backendOptions.defaultDirectory();
     throw new MMKVError(
       'invalid-argument',
       'No directory path provided and this backend has no default directory; pass `path` (or use open({ directory, mode }))',
     );
   };
 
-  const openFromConfig = (
-    config: ConfigurationHandle,
-    metadata: { id: string; directory: string; isReadOnly: boolean; isEncrypted: boolean },
+  const openWithConfig = (
+    createConfig: () => { config: ConfigurationHandle; directory: string },
+    options: Omit<OpenOptions, 'directory' | 'mode'>,
   ): MMKVStore => {
+    const { config, directory } = createConfig();
     try {
+      applyOptionalConfig(raw, config, options);
       const { status, store } = raw.swiftmmkv_store_open(config);
       throwIfNotOk(raw, status);
-      if (store === null) {
-        throw new MMKVError('open-failed', raw.swiftmmkv_status_message(1));
-      }
-      return new MMKVStore(raw, store, metadata);
+      if (store === null) throw new MMKVError('open-failed', raw.swiftmmkv_status_message(1));
+      return new MMKVStore(raw, store, {
+        id: options.id ?? 'mmkv.default',
+        directory,
+        isReadOnly: options.readOnly ?? false,
+        isEncrypted: options.encryption !== undefined && options.encryption.cipher !== 'none',
+      });
     } finally {
       raw.swiftmmkv_configuration_destroy(config);
     }
   };
 
-  const open = (options: OpenOptions): MMKVStore => {
-    const config = raw.swiftmmkv_configuration_create(options.directory, encodeMode(options.mode));
-    try {
-      applyOptionalConfig(raw, config, options);
-    } catch (err) {
-      raw.swiftmmkv_configuration_destroy(config);
-      throw err;
-    }
-    return openFromConfig(config, {
-      id: options.id ?? 'mmkv.default',
-      directory: options.directory,
-      isReadOnly: options.readOnly ?? false,
-      isEncrypted: options.encryption !== undefined && options.encryption.cipher !== 'none',
-    });
-  };
+  const open = (options: OpenOptions): MMKVStore =>
+    openWithConfig(
+      () => ({
+        config: raw.swiftmmkv_configuration_create(options.directory, MODE_RAW[options.mode] ?? -1),
+        directory: options.directory,
+      }),
+      options,
+    );
 
-  const openTemporary = (options?: TemporaryOpenOptions): MMKVStore => {
-    const config = raw.swiftmmkv_configuration_create_temporary();
-    let dir: string;
-    try {
-      dir = raw.swiftmmkv_configuration_directory(config);
-      if (options?.mode !== undefined) {
-        raw.swiftmmkv_configuration_set_mode(config, encodeMode(options.mode));
+  const openTemporary = (options: TemporaryOpenOptions = {}): MMKVStore =>
+    openWithConfig(() => {
+      const config = raw.swiftmmkv_configuration_create_temporary();
+      if (options.mode !== undefined) {
+        raw.swiftmmkv_configuration_set_mode(config, MODE_RAW[options.mode] ?? -1);
       }
-      if (options !== undefined) {
-        applyOptionalConfig(raw, config, options);
-      }
-    } catch (err) {
-      raw.swiftmmkv_configuration_destroy(config);
-      throw err;
-    }
-    return openFromConfig(config, {
-      id: options?.id ?? 'mmkv.default',
-      directory: dir,
-      isReadOnly: options?.readOnly ?? false,
-      isEncrypted: options?.encryption !== undefined && options.encryption.cipher !== 'none',
-    });
-  };
+      return { config, directory: raw.swiftmmkv_configuration_directory(config) };
+    }, options);
 
   const createMMKV = (configuration?: MMKVConfiguration): MMKVStore => {
-    const dir = resolveDefaultDir(configuration?.path);
     const encryption: Encryption | undefined =
       configuration?.encryption ??
       (configuration?.encryptionKey !== undefined
         ? { cipher: 'aes128', key: configuration.encryptionKey }
         : undefined);
-
     return open({
-      directory: dir,
+      ...configuration,
+      directory: resolveDefaultDir(configuration?.path),
       mode: configuration?.mode ?? Mode.SINGLE_PROCESS,
-      id: configuration?.id,
-      readOnly: configuration?.readOnly,
       encryption,
-      expectedCapacity: configuration?.expectedCapacity,
-      recovery: configuration?.recovery,
-      fileProtection: configuration?.fileProtection,
-      compareBeforeSet: configuration?.compareBeforeSet,
-      itemSizeLimit: configuration?.itemSizeLimit,
-      defaultExpiry: configuration?.defaultExpiry,
     });
   };
 
   const directory = (path: string): MMKVDirectory => new MMKVDirectory(raw, path);
-
-  const existsMMKV = (id: string, path?: string): boolean => {
-    return directory(resolveDefaultDir(path)).containsStore(id);
-  };
-
-  const deleteMMKV = (id: string, path?: string): boolean => {
-    return directory(resolveDefaultDir(path)).removeStore(id);
-  };
 
   return {
     raw,
     open,
     openTemporary,
     createMMKV,
-    existsMMKV,
-    deleteMMKV,
+    existsMMKV: (id, path) => directory(resolveDefaultDir(path)).containsStore(id),
+    deleteMMKV: (id, path) => directory(resolveDefaultDir(path)).removeStore(id),
     directory,
-    log,
-    subscribeToIntegrityFailures,
+    log: createLogController(raw),
+    subscribeToIntegrityFailures: createIntegrityFailureSubscriber(raw),
   };
 }

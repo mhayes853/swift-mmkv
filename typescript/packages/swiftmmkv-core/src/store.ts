@@ -27,7 +27,9 @@ import {
   SWIFTMMKV_ENCRYPTION_AES128,
   SWIFTMMKV_ENCRYPTION_AES256,
   SWIFTMMKV_ENCRYPTION_NONE,
+  type RawChangeBatch,
   type StoreHandle,
+  type SubscriptionHandle,
   type SwiftMMKVRaw,
 } from './raw.js';
 import { encodeUtf8 } from './utf8.js';
@@ -64,27 +66,23 @@ export function encodeEncryption(encryption: Encryption): {
   return { cipher, keyBytes };
 }
 
-interface StoreFinalizerToken {
-  readonly raw: SwiftMMKVRaw;
-  readonly handle: StoreHandle;
-}
-
 const storeFinalizer =
   typeof FinalizationRegistry === 'function'
-    ? new FinalizationRegistry<StoreFinalizerToken>((token) => {
-        token.raw.swiftmmkv_store_destroy(token.handle);
-      })
+    ? new FinalizationRegistry<{ readonly raw: SwiftMMKVRaw; readonly handle: StoreHandle }>(
+        ({ raw, handle }) => raw.swiftmmkv_store_destroy(handle),
+      )
     : null;
 
-/**
- * Per-thread lock depth keyed by store identity (`directory\0id`), so closing or suspending
- * any handle to a store while this thread holds its exclusive lock throws before touching C.
- */
+/** Per-thread lock depth keyed by store identity (`directory\0id`), preventing close/suspend inside lock. */
 const activeLockDepths = new Map<string, number>();
 
-function toUint8Array(value: Uint8Array | ArrayBuffer): Uint8Array {
-  return value instanceof Uint8Array ? value : new Uint8Array(value);
-}
+type NamedMMKVKey = { readonly name: string; readonly [KEY_READ]: unknown };
+
+const keyNameOf = (key: string | NamedMMKVKey): string =>
+  typeof key === 'string' ? key : key.name;
+
+const toUint8Array = (value: Uint8Array | ArrayBuffer): Uint8Array =>
+  value instanceof Uint8Array ? value : new Uint8Array(value);
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   if (
@@ -97,12 +95,6 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy.buffer;
-}
-
-type NamedMMKVKey = { readonly name: string; readonly [KEY_READ]: unknown };
-
-function keyNameOf(key: string | NamedMMKVKey): string {
-  return typeof key === 'string' ? key : key.name;
 }
 
 export class MMKVStore implements Iterable<string>, Disposable {
@@ -135,105 +127,61 @@ export class MMKVStore implements Iterable<string>, Disposable {
     return this.#isEncrypted;
   }
 
+  #expiry(options?: WriteOptions) {
+    return encodeExpiry(this.#raw, options?.expiry);
+  }
+
+  #wrapSub(
+    register: (onChange: (rawBatch: RawChangeBatch) => void) => SubscriptionHandle,
+    listener: (batch: ChangeBatch) => void,
+  ): Subscription {
+    const handle = register((rawBatch) => listener(createChangeBatch(this, rawBatch)));
+    return createSubscription(() => this.#raw.swiftmmkv_subscription_cancel(handle));
+  }
+
   // MARK: - Typed writes
 
   setBoolean(key: string, value: boolean, options?: WriteOptions): boolean {
-    return this.#raw.swiftmmkv_store_set_bool(
-      this.#handle,
-      key,
-      value,
-      encodeExpiry(this.#raw, options?.expiry),
-    );
+    return this.#raw.swiftmmkv_store_set_bool(this.#handle, key, value, this.#expiry(options));
   }
-
   setInt32(key: string, value: number, options?: WriteOptions): boolean {
-    return this.#raw.swiftmmkv_store_set_int32(
-      this.#handle,
-      key,
-      value,
-      encodeExpiry(this.#raw, options?.expiry),
-    );
+    return this.#raw.swiftmmkv_store_set_int32(this.#handle, key, value, this.#expiry(options));
   }
-
   setUint32(key: string, value: number, options?: WriteOptions): boolean {
-    return this.#raw.swiftmmkv_store_set_uint32(
-      this.#handle,
-      key,
-      value,
-      encodeExpiry(this.#raw, options?.expiry),
-    );
+    return this.#raw.swiftmmkv_store_set_uint32(this.#handle, key, value, this.#expiry(options));
   }
-
   setInt64(key: string, value: bigint, options?: WriteOptions): boolean {
-    return this.#raw.swiftmmkv_store_set_int64(
-      this.#handle,
-      key,
-      value,
-      encodeExpiry(this.#raw, options?.expiry),
-    );
+    return this.#raw.swiftmmkv_store_set_int64(this.#handle, key, value, this.#expiry(options));
   }
-
   setUint64(key: string, value: bigint, options?: WriteOptions): boolean {
-    return this.#raw.swiftmmkv_store_set_uint64(
-      this.#handle,
-      key,
-      value,
-      encodeExpiry(this.#raw, options?.expiry),
-    );
+    return this.#raw.swiftmmkv_store_set_uint64(this.#handle, key, value, this.#expiry(options));
   }
-
   setFloat(key: string, value: number, options?: WriteOptions): boolean {
-    return this.#raw.swiftmmkv_store_set_float(
-      this.#handle,
-      key,
-      value,
-      encodeExpiry(this.#raw, options?.expiry),
-    );
+    return this.#raw.swiftmmkv_store_set_float(this.#handle, key, value, this.#expiry(options));
   }
-
   setDouble(key: string, value: number, options?: WriteOptions): boolean {
-    return this.#raw.swiftmmkv_store_set_double(
-      this.#handle,
-      key,
-      value,
-      encodeExpiry(this.#raw, options?.expiry),
-    );
+    return this.#raw.swiftmmkv_store_set_double(this.#handle, key, value, this.#expiry(options));
   }
-
   setString(key: string, value: string, options?: WriteOptions): boolean {
-    return this.#raw.swiftmmkv_store_set_string(
-      this.#handle,
-      key,
-      value,
-      encodeExpiry(this.#raw, options?.expiry),
-    );
+    return this.#raw.swiftmmkv_store_set_string(this.#handle, key, value, this.#expiry(options));
   }
-
   setBytes(key: string, value: Uint8Array | ArrayBuffer, options?: WriteOptions): boolean {
     return this.#raw.swiftmmkv_store_set_bytes(
       this.#handle,
       key,
       toUint8Array(value),
-      encodeExpiry(this.#raw, options?.expiry),
+      this.#expiry(options),
     );
   }
-
   setStrings(key: string, values: readonly string[], options?: WriteOptions): boolean {
-    return this.#raw.swiftmmkv_store_set_strings(
-      this.#handle,
-      key,
-      values,
-      encodeExpiry(this.#raw, options?.expiry),
-    );
+    return this.#raw.swiftmmkv_store_set_strings(this.#handle, key, values, this.#expiry(options));
   }
-
   setJSON<T>(
     key: string,
     value: T,
     options?: WriteOptions & { readonly replacer?: (key: string, value: unknown) => unknown },
   ): boolean {
-    const encoded = encodeJsonValue(value, options?.replacer);
-    return this.setString(key, encoded, options);
+    return this.setString(key, encodeJsonValue(value, options?.replacer), options);
   }
 
   // Unified set: accepts typed Key<T> OR react-native-mmkv plain primitives.
@@ -244,18 +192,10 @@ export class MMKVStore implements Iterable<string>, Disposable {
     value: unknown,
     options?: WriteOptions,
   ): boolean {
-    if (isMMKVKey(key)) {
-      return key[KEY_WRITE](this, value, options);
-    }
-    if (typeof value === 'boolean') {
-      return this.setBoolean(key, value, options);
-    }
-    if (typeof value === 'number') {
-      return this.setDouble(key, value, options);
-    }
-    if (typeof value === 'string') {
-      return this.setString(key, value, options);
-    }
+    if (isMMKVKey(key)) return key[KEY_WRITE](this, value, options);
+    if (typeof value === 'boolean') return this.setBoolean(key, value, options);
+    if (typeof value === 'number') return this.setDouble(key, value, options);
+    if (typeof value === 'string') return this.setString(key, value, options);
     if (value instanceof Uint8Array || value instanceof ArrayBuffer) {
       return this.setBytes(key, value, options);
     }
@@ -272,69 +212,50 @@ export class MMKVStore implements Iterable<string>, Disposable {
   getBoolean(key: string): boolean | undefined {
     return this.#raw.swiftmmkv_store_get_bool(this.#handle, key);
   }
-
   getInt32(key: string): number | undefined {
     return this.#raw.swiftmmkv_store_get_int32(this.#handle, key);
   }
-
   getUint32(key: string): number | undefined {
     return this.#raw.swiftmmkv_store_get_uint32(this.#handle, key);
   }
-
   getInt64(key: string): bigint | undefined {
     return this.#raw.swiftmmkv_store_get_int64(this.#handle, key);
   }
-
   getUint64(key: string): bigint | undefined {
     return this.#raw.swiftmmkv_store_get_uint64(this.#handle, key);
   }
-
   getFloat(key: string): number | undefined {
     return this.#raw.swiftmmkv_store_get_float(this.#handle, key);
   }
-
   getDouble(key: string): number | undefined {
     return this.#raw.swiftmmkv_store_get_double(this.#handle, key);
   }
-
   /** Alias for `getDouble` (react-native-mmkv compatibility). */
   getNumber(key: string): number | undefined {
     return this.getDouble(key);
   }
-
   getString(key: string): string | undefined {
     return this.#raw.swiftmmkv_store_get_string(this.#handle, key);
   }
-
   getBytes(key: string): Uint8Array | undefined {
     return this.#raw.swiftmmkv_store_get_bytes(this.#handle, key);
   }
-
   /** Returns stored bytes as an `ArrayBuffer` (react-native-mmkv compatibility). */
   getBuffer(key: string): ArrayBuffer | undefined {
     const bytes = this.getBytes(key);
     return bytes === undefined ? undefined : toArrayBuffer(bytes);
   }
-
   getStrings(key: string): string[] | undefined {
     return this.#raw.swiftmmkv_store_get_strings(this.#handle, key);
   }
-
   valueSize(key: string): number | undefined {
     return this.#raw.swiftmmkv_store_value_size(this.#handle, key);
   }
-
   getJSON<T>(key: string, options: SchemaJsonKeyOptions<T>): T | undefined;
   getJSON<T = unknown>(key: string, options?: JsonKeyOptions<T>): T | undefined;
-  getJSON<T>(
-    key: string,
-    options?: SchemaJsonKeyOptions<T> | JsonKeyOptions<T>,
-  ): T | undefined {
+  getJSON<T>(key: string, options?: SchemaJsonKeyOptions<T> | JsonKeyOptions<T>): T | undefined {
     const raw = this.getString(key);
-    if (raw === undefined) {
-      return undefined;
-    }
-    return decodeJsonString<T>(raw, options);
+    return raw === undefined ? undefined : decodeJsonString<T>(raw, options);
   }
 
   get<T>(key: MMKVKey<T, true, boolean>): T;
@@ -348,54 +269,42 @@ export class MMKVStore implements Iterable<string>, Disposable {
   contains(key: string | NamedMMKVKey): boolean {
     return this.#raw.swiftmmkv_store_contains(this.#handle, keyNameOf(key));
   }
-
   get count(): number {
     return this.#raw.swiftmmkv_store_count(this.#handle);
   }
-
   get keys(): Set<string> {
-    return new Set(this.#raw.swiftmmkv_store_keys(this.#handle));
+    return new Set(this.getAllKeys());
   }
-
   /** Returns all keys as an array (react-native-mmkv compatibility). */
   getAllKeys(): string[] {
     return this.#raw.swiftmmkv_store_keys(this.#handle);
   }
-
   keysUnder(prefix: string, separator?: string): string[] {
     return this.#raw.swiftmmkv_store_keys_under(this.#handle, prefix, separator ?? null);
   }
-
   [Symbol.iterator](): IterableIterator<string> {
-    return this.#raw.swiftmmkv_store_keys(this.#handle)[Symbol.iterator]();
+    return this.getAllKeys()[Symbol.iterator]();
   }
 
   remove(key: string | NamedMMKVKey): boolean {
     return this.#raw.swiftmmkv_store_remove(this.#handle, keyNameOf(key));
   }
-
   removeMany(keys: Iterable<string>): void {
-    const list = Array.isArray(keys) ? keys : [...keys];
-    this.#raw.swiftmmkv_store_remove_many(this.#handle, list);
+    this.#raw.swiftmmkv_store_remove_many(this.#handle, Array.isArray(keys) ? keys : [...keys]);
   }
-
   removeUnder(prefix: string, separator?: string): void {
     this.#raw.swiftmmkv_store_remove_under(this.#handle, prefix, separator ?? null);
   }
-
   removeAll(options?: { readonly keepingCapacity?: boolean }): void {
     this.#raw.swiftmmkv_store_remove_all(this.#handle, options?.keepingCapacity ?? false);
   }
-
   /** Alias for `removeAll()` (react-native-mmkv compatibility). */
   clearAll(): void {
     this.removeAll();
   }
-
   importAll(source: MMKVStore): number {
     return this.#raw.swiftmmkv_store_import_all(this.#handle, source.#handle);
   }
-
   /** Alias for `importAll()` (react-native-mmkv compatibility). */
   importAllFrom(source: MMKVStore): number {
     return this.importAll(source);
@@ -410,14 +319,11 @@ export class MMKVStore implements Iterable<string>, Disposable {
         ? never
         : (store: MMKVStore) => T,
   ): LockResult<T> {
-    const acquired = this.#raw.swiftmmkv_store_lock_exclusive(this.#handle);
-    if (!acquired) {
+    if (!this.#raw.swiftmmkv_store_lock_exclusive(this.#handle)) {
       return { locked: false };
     }
 
-    const prevDepth = activeLockDepths.get(this.#lockKey) ?? 0;
-    activeLockDepths.set(this.#lockKey, prevDepth + 1);
-
+    activeLockDepths.set(this.#lockKey, (activeLockDepths.get(this.#lockKey) ?? 0) + 1);
     let bodyError: unknown;
     let hasBodyError = false;
     let value!: T;
@@ -438,25 +344,17 @@ export class MMKVStore implements Iterable<string>, Disposable {
       hasBodyError = true;
     } finally {
       const nextDepth = (activeLockDepths.get(this.#lockKey) ?? 1) - 1;
-      if (nextDepth <= 0) {
-        activeLockDepths.delete(this.#lockKey);
-      } else {
-        activeLockDepths.set(this.#lockKey, nextDepth);
-      }
-      const unlocked = this.#raw.swiftmmkv_store_unlock_exclusive(this.#handle);
-      if (!unlocked) {
-        const unlockError = new Error(
+      if (nextDepth <= 0) activeLockDepths.delete(this.#lockKey);
+      else activeLockDepths.set(this.#lockKey, nextDepth);
+
+      if (!this.#raw.swiftmmkv_store_unlock_exclusive(this.#handle) && !hasBodyError) {
+        throw new Error(
           'swiftmmkv_store_unlock_exclusive returned false after lock succeeded (thread mismatch)',
         );
-        if (!hasBodyError) {
-          throw unlockError;
-        }
       }
     }
 
-    if (hasBodyError) {
-      throw bodyError;
-    }
+    if (hasBodyError) throw bodyError;
     return { locked: true, value };
   }
 
@@ -476,8 +374,7 @@ export class MMKVStore implements Iterable<string>, Disposable {
     options?: WriteOptions,
   ): boolean {
     const result = this.withExclusiveLock((s) => {
-      const current = key[KEY_READ](s);
-      const next = updater(current);
+      const next = updater(key[KEY_READ](s));
       if (next === undefined) {
         s.remove(key.name);
         return true;
@@ -490,52 +387,32 @@ export class MMKVStore implements Iterable<string>, Disposable {
   // MARK: - Changes & subscriptions
 
   subscribe(listener: (batch: ChangeBatch) => void): Subscription {
-    const handle = this.#raw.swiftmmkv_store_subscribe(this.#handle, (rawBatch) => {
-      listener(createChangeBatch(this, rawBatch));
-    });
-    return createSubscription(() => {
-      this.#raw.swiftmmkv_subscription_cancel(handle);
-    });
+    return this.#wrapSub((cb) => this.#raw.swiftmmkv_store_subscribe(this.#handle, cb), listener);
   }
-
-  subscribeKey(
-    key: string | NamedMMKVKey,
-    listener: (batch: ChangeBatch) => void,
-  ): Subscription {
-    const handle = this.#raw.swiftmmkv_store_subscribe_key(
-      this.#handle,
-      keyNameOf(key),
-      (rawBatch) => {
-        listener(createChangeBatch(this, rawBatch));
-      },
+  subscribeKey(key: string | NamedMMKVKey, listener: (batch: ChangeBatch) => void): Subscription {
+    return this.#wrapSub(
+      (cb) => this.#raw.swiftmmkv_store_subscribe_key(this.#handle, keyNameOf(key), cb),
+      listener,
     );
-    return createSubscription(() => {
-      this.#raw.swiftmmkv_subscription_cancel(handle);
-    });
   }
-
   subscribeUnder(
     prefix: string,
     listener: (batch: ChangeBatch) => void,
     options?: { readonly separator?: string },
   ): Subscription {
-    const handle = this.#raw.swiftmmkv_store_subscribe_under(
-      this.#handle,
-      prefix,
-      options?.separator ?? null,
-      (rawBatch) => {
-        listener(createChangeBatch(this, rawBatch));
-      },
+    return this.#wrapSub(
+      (cb) =>
+        this.#raw.swiftmmkv_store_subscribe_under(
+          this.#handle,
+          prefix,
+          options?.separator ?? null,
+          cb,
+        ),
+      listener,
     );
-    return createSubscription(() => {
-      this.#raw.swiftmmkv_subscription_cancel(handle);
-    });
   }
 
-  subscribeValue<T>(
-    key: MMKVKey<T, true, false>,
-    listener: (value: T) => void,
-  ): Subscription;
+  subscribeValue<T>(key: MMKVKey<T, true, false>, listener: (value: T) => void): Subscription;
   subscribeValue<T>(
     key: MMKVKey<T, false, false>,
     listener: (value: T | undefined) => void,
@@ -559,20 +436,15 @@ export class MMKVStore implements Iterable<string>, Disposable {
     const emit = (): void => {
       if (key.isCoded) {
         try {
-          const value = key[KEY_READ](this);
-          (listener as (result: KeyResult<T | undefined>) => void)({ ok: true, value });
+          (listener as (r: KeyResult<T | undefined>) => void)({ ok: true, value: key[KEY_READ](this) });
         } catch (error) {
-          (listener as (result: KeyResult<T | undefined>) => void)({ ok: false, error });
+          (listener as (r: KeyResult<T | undefined>) => void)({ ok: false, error });
         }
       } else {
-        (listener as (value: T | undefined) => void)(key[KEY_READ](this));
+        (listener as (v: T | undefined) => void)(key[KEY_READ](this));
       }
     };
-
-    const sub = this.subscribeKey(key.name, () => {
-      emit();
-    });
-    // Deliver current value immediately, matching Swift's subscribe(for:).
+    const sub = this.subscribeKey(key.name, emit);
     emit();
     return sub;
   }
@@ -580,16 +452,13 @@ export class MMKVStore implements Iterable<string>, Disposable {
   /** react-native-mmkv compatibility: fires once per changed key in each batch. */
   addOnValueChangedListener(listener: (key: string) => void): Subscription {
     return this.subscribe((batch) => {
-      for (const key of batch.keys) {
-        listener(key);
-      }
+      for (const key of batch.keys) listener(key);
     });
   }
 
   changes(options?: ChangesOptions): AsyncIterable<ChangeBatch> {
     return createChangesAsyncIterable(this, (listener) => this.subscribe(listener), options);
   }
-
   values<T>(key: MMKVKey<T, true, boolean>, options?: ChangesOptions): AsyncIterable<T>;
   values<T>(
     key: MMKVKey<T, false, boolean>,
@@ -606,7 +475,6 @@ export class MMKVStore implements Iterable<string>, Disposable {
       options,
     );
   }
-
   checkForExternalChanges(): void {
     this.#raw.swiftmmkv_store_check_for_external_changes(this.#handle);
   }
@@ -625,25 +493,20 @@ export class MMKVStore implements Iterable<string>, Disposable {
   get isSuspended(): boolean {
     return this.#raw.swiftmmkv_store_is_suspended(this.#handle);
   }
-
   suspend(): void {
     this.#assertNotInsideLock('suspend');
     this.#raw.swiftmmkv_store_suspend(this.#handle);
   }
-
   resume(): void {
     this.#raw.swiftmmkv_store_resume(this.#handle);
   }
-
   get isClosed(): boolean {
     return this.#raw.swiftmmkv_store_is_closed(this.#handle);
   }
-
   close(): void {
     this.#assertNotInsideLock('close');
     this.#raw.swiftmmkv_store_close(this.#handle);
   }
-
   [DISPOSE](): void {
     this.close();
   }
@@ -653,60 +516,43 @@ export class MMKVStore implements Iterable<string>, Disposable {
   get byteSize(): number {
     return this.#raw.swiftmmkv_store_byte_size(this.#handle);
   }
-
   /** Alias for `byteSize` (react-native-mmkv compatibility). */
   get size(): number {
     return this.byteSize;
   }
-
   get usedByteSize(): number {
     return this.#raw.swiftmmkv_store_used_byte_size(this.#handle);
   }
-
   trim(): void {
     this.#raw.swiftmmkv_store_trim(this.#handle);
   }
-
   releaseMemory(): void {
     this.#raw.swiftmmkv_store_release_memory(this.#handle);
   }
-
   sync(): void {
     this.#raw.swiftmmkv_store_sync(this.#handle);
   }
-
   get isExpiryEnabled(): boolean {
     return this.#raw.swiftmmkv_store_is_expiry_enabled(this.#handle);
   }
-
   disableExpiry(): void {
     throwIfNotOk(this.#raw, this.#raw.swiftmmkv_store_disable_expiry(this.#handle));
   }
-
   rekey(encryption: Encryption): void {
     const { cipher, keyBytes } = encodeEncryption(encryption);
-    const status = this.#raw.swiftmmkv_store_rekey(this.#handle, cipher, keyBytes);
-    throwIfNotOk(this.#raw, status);
+    throwIfNotOk(this.#raw, this.#raw.swiftmmkv_store_rekey(this.#handle, cipher, keyBytes));
     this.#isEncrypted = encryption.cipher !== 'none';
   }
-
-  /** react-native-mmkv compatibility: non-empty string re-encrypts with AES-128; undefined decrypts. */
+  /** react-native-mmkv compatibility: string re-encrypts with AES-128; undefined decrypts. */
   recrypt(key?: string): void {
-    if (key === undefined) {
-      this.rekey({ cipher: 'none' });
-    } else {
-      this.rekey({ cipher: 'aes128', key });
-    }
+    this.rekey(key === undefined ? { cipher: 'none' } : { cipher: 'aes128', key });
   }
-
   backUp(backupDirectory: string | MMKVDirectory): void {
-    const status = this.#raw.swiftmmkv_store_back_up(
-      this.#handle,
-      resolveDirectoryPath(backupDirectory),
+    throwIfNotOk(
+      this.#raw,
+      this.#raw.swiftmmkv_store_back_up(this.#handle, resolveDirectoryPath(backupDirectory)),
     );
-    throwIfNotOk(this.#raw, status);
   }
-
   restore(backupDirectory: string | MMKVDirectory): boolean {
     const { status, restored } = this.#raw.swiftmmkv_store_restore(
       this.#handle,

@@ -139,141 +139,61 @@ export function encodeJsonValue<T>(
   return encoded;
 }
 
-function makePrimitiveKey<T, HasDefault extends boolean>(
+interface PrimitiveKeyFactory<T, DefaultInput = T> {
+  (name: string): MMKVKey<T, false, false>;
+  (name: string, options: { readonly default: DefaultInput }): MMKVKey<T, true, false>;
+}
+
+function makeKey<T, HasDefault extends boolean, Coded extends boolean>(
   name: string,
   hasDefault: HasDefault,
+  isCoded: Coded,
   defaultValue: HasDefault extends true ? T : undefined,
-  readRaw: (reader: KeyValueReader, key: string) => T | undefined,
-  writeRaw: (writer: KeyValueWriter, key: string, value: T, options?: WriteOptions) => boolean,
-): MMKVKey<T, HasDefault, false> {
+  read: (reader: KeyValueReader) => T | undefined,
+  write: (writer: KeyValueWriter, value: T, options?: WriteOptions) => boolean,
+): MMKVKey<T, HasDefault, Coded> {
   return {
     name,
     hasDefault,
-    isCoded: false,
+    isCoded,
     defaultValue,
     [KEY_READ](reader) {
-      const value = readRaw(reader, name);
-      if (value === undefined && hasDefault) {
-        return defaultValue as HasDefault extends true ? T : T | undefined;
-      }
-      return value as HasDefault extends true ? T : T | undefined;
+      const value = read(reader);
+      return (value === undefined && hasDefault ? defaultValue : value) as HasDefault extends true
+        ? T
+        : T | undefined;
     },
-    [KEY_WRITE](writer, value, options) {
-      return writeRaw(writer, name, value, options);
-    },
+    [KEY_WRITE]: write,
   };
 }
 
-function hasOwnDefault<T>(
+function hasDefaultOption<T>(
   options: { readonly default?: T } | undefined,
 ): options is { readonly default: T } {
-  return options !== undefined && Object.prototype.hasOwnProperty.call(options, 'default') && options.default !== undefined;
+  return (
+    options !== undefined &&
+    Object.prototype.hasOwnProperty.call(options, 'default') &&
+    options.default !== undefined
+  );
 }
 
-function booleanKey(name: string): MMKVKey<boolean, false, false>;
-function booleanKey(name: string, options: { readonly default: boolean }): MMKVKey<boolean, true, false>;
-function booleanKey(name: string, options?: { readonly default?: boolean }) {
-  if (hasOwnDefault(options)) {
-    return makePrimitiveKey(name, true, options.default, (r, k) => r.getBoolean(k), (w, k, v, o) => w.setBoolean(k, v, o));
-  }
-  return makePrimitiveKey(name, false, undefined, (r, k) => r.getBoolean(k), (w, k, v, o) => w.setBoolean(k, v, o));
-}
-
-function int32Key(name: string): MMKVKey<number, false, false>;
-function int32Key(name: string, options: { readonly default: number }): MMKVKey<number, true, false>;
-function int32Key(name: string, options?: { readonly default?: number }) {
-  if (hasOwnDefault(options)) {
-    return makePrimitiveKey(name, true, options.default, (r, k) => r.getInt32(k), (w, k, v, o) => w.setInt32(k, v, o));
-  }
-  return makePrimitiveKey(name, false, undefined, (r, k) => r.getInt32(k), (w, k, v, o) => w.setInt32(k, v, o));
-}
-
-function uint32Key(name: string): MMKVKey<number, false, false>;
-function uint32Key(name: string, options: { readonly default: number }): MMKVKey<number, true, false>;
-function uint32Key(name: string, options?: { readonly default?: number }) {
-  if (hasOwnDefault(options)) {
-    return makePrimitiveKey(name, true, options.default, (r, k) => r.getUint32(k), (w, k, v, o) => w.setUint32(k, v, o));
-  }
-  return makePrimitiveKey(name, false, undefined, (r, k) => r.getUint32(k), (w, k, v, o) => w.setUint32(k, v, o));
-}
-
-function int64Key(name: string): MMKVKey<bigint, false, false>;
-function int64Key(name: string, options: { readonly default: bigint }): MMKVKey<bigint, true, false>;
-function int64Key(name: string, options?: { readonly default?: bigint }) {
-  if (hasOwnDefault(options)) {
-    return makePrimitiveKey(name, true, options.default, (r, k) => r.getInt64(k), (w, k, v, o) => w.setInt64(k, v, o));
-  }
-  return makePrimitiveKey(name, false, undefined, (r, k) => r.getInt64(k), (w, k, v, o) => w.setInt64(k, v, o));
-}
-
-function uint64Key(name: string): MMKVKey<bigint, false, false>;
-function uint64Key(name: string, options: { readonly default: bigint }): MMKVKey<bigint, true, false>;
-function uint64Key(name: string, options?: { readonly default?: bigint }) {
-  if (hasOwnDefault(options)) {
-    return makePrimitiveKey(name, true, options.default, (r, k) => r.getUint64(k), (w, k, v, o) => w.setUint64(k, v, o));
-  }
-  return makePrimitiveKey(name, false, undefined, (r, k) => r.getUint64(k), (w, k, v, o) => w.setUint64(k, v, o));
-}
-
-function floatKey(name: string): MMKVKey<number, false, false>;
-function floatKey(name: string, options: { readonly default: number }): MMKVKey<number, true, false>;
-function floatKey(name: string, options?: { readonly default?: number }) {
-  if (hasOwnDefault(options)) {
-    return makePrimitiveKey(name, true, options.default, (r, k) => r.getFloat(k), (w, k, v, o) => w.setFloat(k, v, o));
-  }
-  return makePrimitiveKey(name, false, undefined, (r, k) => r.getFloat(k), (w, k, v, o) => w.setFloat(k, v, o));
-}
-
-function doubleKey(name: string): MMKVKey<number, false, false>;
-function doubleKey(name: string, options: { readonly default: number }): MMKVKey<number, true, false>;
-function doubleKey(name: string, options?: { readonly default?: number }) {
-  if (hasOwnDefault(options)) {
-    return makePrimitiveKey(name, true, options.default, (r, k) => r.getDouble(k), (w, k, v, o) => w.setDouble(k, v, o));
-  }
-  return makePrimitiveKey(name, false, undefined, (r, k) => r.getDouble(k), (w, k, v, o) => w.setDouble(k, v, o));
-}
-
-function stringKey(name: string): MMKVKey<string, false, false>;
-function stringKey(name: string, options: { readonly default: string }): MMKVKey<string, true, false>;
-function stringKey(name: string, options?: { readonly default?: string }) {
-  if (hasOwnDefault(options)) {
-    return makePrimitiveKey(name, true, options.default, (r, k) => r.getString(k), (w, k, v, o) => w.setString(k, v, o));
-  }
-  return makePrimitiveKey(name, false, undefined, (r, k) => r.getString(k), (w, k, v, o) => w.setString(k, v, o));
-}
-
-function bytesKey(name: string): MMKVKey<Uint8Array, false, false>;
-function bytesKey(name: string, options: { readonly default: Uint8Array }): MMKVKey<Uint8Array, true, false>;
-function bytesKey(name: string, options?: { readonly default?: Uint8Array }) {
-  if (hasOwnDefault(options)) {
-    return makePrimitiveKey(name, true, options.default, (r, k) => r.getBytes(k), (w, k, v, o) => w.setBytes(k, v, o));
-  }
-  return makePrimitiveKey(name, false, undefined, (r, k) => r.getBytes(k), (w, k, v, o) => w.setBytes(k, v, o));
-}
-
-function stringsKey(name: string): MMKVKey<string[], false, false>;
-function stringsKey(
-  name: string,
-  options: { readonly default: readonly string[] },
-): MMKVKey<string[], true, false>;
-function stringsKey(name: string, options?: { readonly default?: readonly string[] }) {
-  if (hasOwnDefault(options)) {
-    const def = [...options.default];
-    return makePrimitiveKey(
+function primitiveKey<T, DefaultInput = T>(
+  readRaw: (reader: KeyValueReader, key: string) => T | undefined,
+  writeRaw: (writer: KeyValueWriter, key: string, value: T, options?: WriteOptions) => boolean,
+  normalizeDefault: (d: DefaultInput) => T = (d) => d as unknown as T,
+): PrimitiveKeyFactory<T, DefaultInput> {
+  function factory(name: string, options?: { readonly default?: DefaultInput }) {
+    const hasDef = hasDefaultOption(options);
+    return makeKey<T, boolean, false>(
       name,
-      true,
-      def,
-      (r, k) => r.getStrings(k),
-      (w, k, v, o) => w.setStrings(k, v, o),
+      hasDef,
+      false,
+      hasDef ? normalizeDefault(options.default) : undefined,
+      (r) => readRaw(r, name),
+      (w, v, o) => writeRaw(w, name, v, o),
     );
   }
-  return makePrimitiveKey(
-    name,
-    false,
-    undefined,
-    (r, k) => r.getStrings(k),
-    (w, k, v, o) => w.setStrings(k, v, o),
-  );
+  return factory as PrimitiveKeyFactory<T, DefaultInput>;
 }
 
 function jsonKey<T>(
@@ -290,25 +210,18 @@ function jsonKey<T>(
   name: string,
   options?: SchemaJsonKeyOptions<T> | JsonKeyOptions<T>,
 ): MMKVKey<T, boolean, true> {
-  const hasDef = hasOwnDefault(options);
-  const def = hasDef ? options.default : undefined;
-  return {
+  const hasDef = hasDefaultOption(options);
+  return makeKey<T, boolean, true>(
     name,
-    hasDefault: hasDef,
-    isCoded: true,
-    defaultValue: def as T,
-    [KEY_READ](reader) {
-      const raw = reader.getString(name);
-      if (raw === undefined) {
-        return (hasDef ? def : undefined) as T;
-      }
-      return decodeJsonString<T>(raw, options);
+    hasDef,
+    true,
+    hasDef ? options.default : undefined,
+    (r) => {
+      const raw = r.getString(name);
+      return raw === undefined ? undefined : decodeJsonString<T>(raw, options);
     },
-    [KEY_WRITE](writer, value, writeOptions) {
-      const encoded = encodeJsonValue(value, options?.replacer);
-      return writer.setString(name, encoded, writeOptions);
-    },
-  };
+    (w, value, writeOptions) => w.setString(name, encodeJsonValue(value, options?.replacer), writeOptions),
+  );
 }
 
 function codedKey<T, S extends 'string' | 'bytes' = 'string'>(
@@ -323,52 +236,42 @@ function codedKey<T, S extends 'string' | 'bytes' = 'string'>(
   name: string,
   options: CodedKeyOptions<T, S>,
 ): MMKVKey<T, boolean, true> {
-  const hasDef = hasOwnDefault(options);
-  const def = hasDef ? options.default : undefined;
+  const hasDef = hasDefaultOption(options);
   const storage = options.storage ?? 'string';
-
-  return {
+  return makeKey<T, boolean, true>(
     name,
-    hasDefault: hasDef,
-    isCoded: true,
-    defaultValue: def as T,
-    [KEY_READ](reader) {
-      if (storage === 'bytes') {
-        const raw = reader.getBytes(name);
-        if (raw === undefined) {
-          return (hasDef ? def : undefined) as T;
-        }
-        return (options.decode as (raw: Uint8Array) => T)(raw);
-      }
-      const raw = reader.getString(name);
-      if (raw === undefined) {
-        return (hasDef ? def : undefined) as T;
-      }
-      return (options.decode as (raw: string) => T)(raw);
+    hasDef,
+    true,
+    hasDef ? options.default : undefined,
+    (r) => {
+      const raw = storage === 'bytes' ? r.getBytes(name) : r.getString(name);
+      return raw === undefined ? undefined : (options.decode as (raw: unknown) => T)(raw);
     },
-    [KEY_WRITE](writer, value, writeOptions) {
-      if (storage === 'bytes') {
-        const encoded = (options.encode as (v: T) => Uint8Array)(value);
-        return writer.setBytes(name, encoded, writeOptions);
-      }
-      const encoded = (options.encode as (v: T) => string)(value);
-      return writer.setString(name, encoded, writeOptions);
+    (w, value, writeOptions) => {
+      const encoded = (options.encode as (v: T) => unknown)(value);
+      return storage === 'bytes'
+        ? w.setBytes(name, encoded as Uint8Array, writeOptions)
+        : w.setString(name, encoded as string, writeOptions);
     },
-  };
+  );
 }
 
 /** Factory for typed keys that pair a key name with its wire type or codec. */
 export const Key = {
-  boolean: booleanKey,
-  int32: int32Key,
-  uint32: uint32Key,
-  int64: int64Key,
-  uint64: uint64Key,
-  float: floatKey,
-  double: doubleKey,
-  string: stringKey,
-  bytes: bytesKey,
-  strings: stringsKey,
+  boolean: primitiveKey<boolean>((r, k) => r.getBoolean(k), (w, k, v, o) => w.setBoolean(k, v, o)),
+  int32: primitiveKey<number>((r, k) => r.getInt32(k), (w, k, v, o) => w.setInt32(k, v, o)),
+  uint32: primitiveKey<number>((r, k) => r.getUint32(k), (w, k, v, o) => w.setUint32(k, v, o)),
+  int64: primitiveKey<bigint>((r, k) => r.getInt64(k), (w, k, v, o) => w.setInt64(k, v, o)),
+  uint64: primitiveKey<bigint>((r, k) => r.getUint64(k), (w, k, v, o) => w.setUint64(k, v, o)),
+  float: primitiveKey<number>((r, k) => r.getFloat(k), (w, k, v, o) => w.setFloat(k, v, o)),
+  double: primitiveKey<number>((r, k) => r.getDouble(k), (w, k, v, o) => w.setDouble(k, v, o)),
+  string: primitiveKey<string>((r, k) => r.getString(k), (w, k, v, o) => w.setString(k, v, o)),
+  bytes: primitiveKey<Uint8Array>((r, k) => r.getBytes(k), (w, k, v, o) => w.setBytes(k, v, o)),
+  strings: primitiveKey<string[], readonly string[]>(
+    (r, k) => r.getStrings(k),
+    (w, k, v, o) => w.setStrings(k, v, o),
+    (d) => [...d],
+  ),
   json: jsonKey,
   coded: codedKey,
 } as const;

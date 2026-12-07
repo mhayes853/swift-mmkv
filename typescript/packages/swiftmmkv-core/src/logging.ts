@@ -1,6 +1,5 @@
 import { createSubscription, type Subscription } from './changes.js';
 import {
-  SWIFTMMKV_INTEGRITY_FAILURE_CHECKSUM,
   SWIFTMMKV_INTEGRITY_FAILURE_FILE_LENGTH,
   SWIFTMMKV_LOG_ERROR,
   SWIFTMMKV_LOG_INFO,
@@ -9,8 +8,19 @@ import {
   type SwiftMMKVRaw,
 } from './raw.js';
 
-export type LogLevel = 'info' | 'warning' | 'error' | 'none';
+const LOG_LEVEL_TO_RAW = {
+  info: SWIFTMMKV_LOG_INFO,
+  warning: SWIFTMMKV_LOG_WARNING,
+  error: SWIFTMMKV_LOG_ERROR,
+  none: SWIFTMMKV_LOG_NONE,
+} as const;
+
+export type LogLevel = keyof typeof LOG_LEVEL_TO_RAW;
 export type IntegrityFailureKind = 'checksum' | 'file-length';
+
+const RAW_TO_LOG_LEVEL = new Map<number, LogLevel>(
+  (Object.entries(LOG_LEVEL_TO_RAW) as [LogLevel, number][]).map(([k, v]) => [v, k]),
+);
 
 export interface LogMessage {
   readonly level: Exclude<LogLevel, 'none'>;
@@ -30,51 +40,13 @@ export interface IntegrityFailure {
   readonly kind: IntegrityFailureKind;
 }
 
-function logLevelToRaw(level: LogLevel): number {
-  switch (level) {
-    case 'info':
-      return SWIFTMMKV_LOG_INFO;
-    case 'warning':
-      return SWIFTMMKV_LOG_WARNING;
-    case 'error':
-      return SWIFTMMKV_LOG_ERROR;
-    case 'none':
-      return SWIFTMMKV_LOG_NONE;
-  }
-}
-
-function logLevelFromRaw(rawLevel: number): LogLevel {
-  switch (rawLevel) {
-    case SWIFTMMKV_LOG_INFO:
-      return 'info';
-    case SWIFTMMKV_LOG_WARNING:
-      return 'warning';
-    case SWIFTMMKV_LOG_ERROR:
-      return 'error';
-    case SWIFTMMKV_LOG_NONE:
-      return 'none';
-    default:
-      return 'warning';
-  }
-}
-
-function integrityFailureKindFromRaw(rawKind: number): IntegrityFailureKind {
-  switch (rawKind) {
-    case SWIFTMMKV_INTEGRITY_FAILURE_FILE_LENGTH:
-      return 'file-length';
-    case SWIFTMMKV_INTEGRITY_FAILURE_CHECKSUM:
-    default:
-      return 'checksum';
-  }
-}
-
 export function createLogController(raw: SwiftMMKVRaw): MMKVLogController {
   return {
     get minimumLevel(): LogLevel {
-      return logLevelFromRaw(raw.swiftmmkv_log_minimum_level());
+      return RAW_TO_LOG_LEVEL.get(raw.swiftmmkv_log_minimum_level()) ?? 'warning';
     },
     set minimumLevel(level: LogLevel) {
-      raw.swiftmmkv_log_set_minimum_level(logLevelToRaw(level));
+      raw.swiftmmkv_log_set_minimum_level(LOG_LEVEL_TO_RAW[level]);
     },
     setHandler(handler: ((message: LogMessage) => void) | null): void {
       if (handler === null) {
@@ -82,7 +54,7 @@ export function createLogController(raw: SwiftMMKVRaw): MMKVLogController {
         return;
       }
       raw.swiftmmkv_log_set_handler((msg) => {
-        const level = logLevelFromRaw(msg.level);
+        const level = RAW_TO_LOG_LEVEL.get(msg.level) ?? 'warning';
         handler({
           level: level === 'none' ? 'info' : level,
           text: msg.text,
@@ -100,10 +72,11 @@ export function createIntegrityFailureSubscriber(
 ): (listener: (failure: IntegrityFailure) => void) => Subscription {
   return (listener) => {
     const handle = raw.swiftmmkv_subscribe_to_integrity_failures((id, kind) => {
-      listener({ id, kind: integrityFailureKindFromRaw(kind) });
+      listener({
+        id,
+        kind: kind === SWIFTMMKV_INTEGRITY_FAILURE_FILE_LENGTH ? 'file-length' : 'checksum',
+      });
     });
-    return createSubscription(() => {
-      raw.swiftmmkv_subscription_cancel(handle);
-    });
+    return createSubscription(() => raw.swiftmmkv_subscription_cancel(handle));
   };
 }
