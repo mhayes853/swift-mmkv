@@ -138,7 +138,8 @@ final class CrossProcessNotifier: Sendable {
       // Updating the `.crc` file's timestamps emits `IN_ATTRIB` to every inotify watcher on its
       // inode without altering file contents or taking any lock.
       self.metaFilePathCString.withUnsafeBufferPointer { path in
-        _ = utimensat(Int32(AT_FDCWD), path.baseAddress, nil, 0)
+        guard let base = path.baseAddress else { return }
+        _ = utimensat(Int32(AT_FDCWD), base, nil, 0)
       }
     }
 
