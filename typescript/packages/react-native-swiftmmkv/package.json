@@ -1,0 +1,50 @@
+{
+  "name": "react-native-swiftmmkv",
+  "version": "0.1.0",
+  "description": "React Native (iOS & Android) JSI bindings for swift-mmkv, drop-in compatible with react-native-mmkv v4.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "react-native": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "react-native": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./raw": {
+      "types": "./dist/raw.d.ts",
+      "react-native": "./src/raw.ts",
+      "default": "./dist/raw.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "cpp",
+    "ios",
+    "android",
+    "react-native-swiftmmkv.podspec",
+    "README.md"
+  ],
+  "dependencies": {
+    "swiftmmkv-core": "0.1.0"
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0",
+    "react-native": ">=0.76.0"
+  },
+  "codegenConfig": {
+    "name": "RNSwiftMMKVSpec",
+    "type": "modules",
+    "jsSrcsDir": "src",
+    "android": {
+      "javaPackageName": "dev.swiftmmkv.rn"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js"
+  }
+}

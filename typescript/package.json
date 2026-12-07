@@ -10,7 +10,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test:core": "npm run test --workspace=swiftmmkv-core",
     "test:node": "npm run test --workspace=node-swiftmmkv",
-    "test": "npm run test:core && npm run test:node"
+    "test:rn": "npm run test --workspace=react-native-swiftmmkv",
+    "test": "npm run test:core && npm run test:node && npm run test:rn"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
