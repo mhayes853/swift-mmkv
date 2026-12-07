@@ -1,0 +1,36 @@
+{
+  "name": "node-swiftmmkv",
+  "version": "0.1.0",
+  "description": "Node.js, Bun, and Deno bindings for swift-mmkv over Node-API.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./raw": {
+      "types": "./dist/raw.d.ts",
+      "default": "./dist/raw.js"
+    }
+  },
+  "files": [
+    "dist",
+    "lib",
+    "native/build/swiftmmkv.node",
+    "native/swiftmmkv_napi.c",
+    "scripts/build-native.mjs",
+    "README.md"
+  ],
+  "dependencies": {
+    "swiftmmkv-core": "0.1.0"
+  },
+  "scripts": {
+    "build:native": "node scripts/build-native.mjs",
+    "build": "npm run build:native && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js",
+    "test:prebuilt": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js"
+  }
+}
