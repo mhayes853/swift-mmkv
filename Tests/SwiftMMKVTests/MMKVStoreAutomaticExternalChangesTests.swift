@@ -246,7 +246,8 @@ struct MMKVStoreAutomaticExternalChangesTests {
     defer { subscription.cancel() }
 
     other.set(true, forKey: "close-me")
-    #expect(await self.waitUntil { store.isClosed })
+    #expect(await self.waitUntil { recorder.all.contains(.wholeStore(.closed)) })
+    #expect(store.isClosed)
     #expect(recorder.batches == [[.externalKey("close-me")], [.wholeStore(.closed)]])
   }
 
@@ -426,7 +427,8 @@ struct MMKVStoreAutomaticExternalChangesTests {
       defer { subscription.cancel() }
 
       writer.set(true, forKey: "close-me")
-      #expect(await self.waitUntil { reader.isClosed })
+      #expect(await self.waitUntil { recorder.all.contains(.wholeStore(.closed)) })
+      #expect(reader.isClosed)
       #expect(recorder.batches == [[.externalKey("close-me")], [.wholeStore(.closed)]])
     }
   #endif
