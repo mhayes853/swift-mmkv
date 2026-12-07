@@ -49,30 +49,50 @@ struct SlotTable<Slot: HashTableSlot>: ~Copyable {
 
   // MARK: Hashing
 
-  /// The hash of `key` in this table: a multiply-and-fold hash over eight bytes at a time, seeded
-  /// for each table.
+  /// The hash of `key` in this table: a multiply-and-fold hash seeded for each table.
+  @inline(__always)
   func hash(_ key: UnsafeRawBufferPointer) -> UInt32 {
-    var hash = self.seed ^ (UInt64(key.count) &* 0x9E37_79B9_7F4A_7C15)
-    var index = 0
     let count = key.count
-    while count - index >= 8 {
-      let word = key.loadUnaligned(fromByteOffset: index, as: UInt64.self)
-      hash = Self.mix(hash ^ word, 0xA076_1D64_78BD_642F)
-      index += 8
+    var hash = self.seed ^ (UInt64(count) &* 0x9E37_79B9_7F4A_7C15)
+    guard let base = key.baseAddress, count > 0 else {
+      hash = Self.mix(hash, 0x8EBC_6AF0_9C88_C6E3)
+      let folded = UInt32(truncatingIfNeeded: hash ^ (hash >> 32))
+      return folded == 0 ? 1 : folded
     }
-    var tail: UInt64 = 0
-    var shift: UInt64 = 0
-    while index < count {
-      tail |= UInt64(key[index]) << shift
-      shift += 8
-      index += 1
+    if count <= 16 {
+      let a: UInt64
+      let b: UInt64
+      if count >= 8 {
+        a = base.loadUnaligned(as: UInt64.self)
+        b = base.loadUnaligned(fromByteOffset: count - 8, as: UInt64.self)
+      } else if count >= 4 {
+        a = UInt64(base.loadUnaligned(as: UInt32.self))
+        b = UInt64(base.loadUnaligned(fromByteOffset: count - 4, as: UInt32.self))
+      } else {
+        let b0 = UInt64(base.load(as: UInt8.self))
+        let b1 = UInt64(base.load(fromByteOffset: count >> 1, as: UInt8.self))
+        let b2 = UInt64(base.load(fromByteOffset: count - 1, as: UInt8.self))
+        a = b0 | (b1 << 8) | (b2 << 16)
+        b = 0
+      }
+      hash = Self.mix(hash ^ a, 0xA076_1D64_78BD_642F ^ b)
+      hash = Self.mix(hash, 0x8EBC_6AF0_9C88_C6E3)
+    } else {
+      var index = 0
+      while count - index >= 8 {
+        let word = base.loadUnaligned(fromByteOffset: index, as: UInt64.self)
+        hash = Self.mix(hash ^ word, 0xA076_1D64_78BD_642F)
+        index += 8
+      }
+      let tail = base.loadUnaligned(fromByteOffset: count - 8, as: UInt64.self)
+      hash = Self.mix(hash ^ tail, 0xE703_7ED1_A0B4_28DB)
+      hash = Self.mix(hash, 0x8EBC_6AF0_9C88_C6E3)
     }
-    hash = Self.mix(hash ^ tail, 0xE703_7ED1_A0B4_28DB)
-    hash = Self.mix(hash, 0x8EBC_6AF0_9C88_C6E3)
     let folded = UInt32(truncatingIfNeeded: hash ^ (hash >> 32))
     return folded == 0 ? 1 : folded
   }
 
+  @inline(__always)
   private static func mix(_ a: UInt64, _ b: UInt64) -> UInt64 {
     let product = a.multipliedFullWidth(by: b)
     return product.high ^ product.low
@@ -248,6 +268,33 @@ struct SlotTable<Slot: HashTableSlot>: ~Copyable {
     packed.withUnsafeMutableBufferPointer { sortByHighWord($0) }
     return packed.lazy.map { Int(truncatingIfNeeded: $0 & 0xffff_ffff) }
   }
+}
+
+/// Compares `count` bytes at `lhs` and `rhs`, avoiding a `memcmp` call for short keys up to 16
+/// bytes.
+@inline(__always)
+func rawBytesEqual(_ lhs: UnsafeRawPointer, _ rhs: UnsafeRawPointer, count: Int) -> Bool {
+  if count >= 8 {
+    if count <= 16 {
+      return lhs.loadUnaligned(as: UInt64.self) == rhs.loadUnaligned(as: UInt64.self)
+        && lhs.loadUnaligned(fromByteOffset: count - 8, as: UInt64.self)
+          == rhs.loadUnaligned(fromByteOffset: count - 8, as: UInt64.self)
+    }
+    return memcmp(lhs, rhs, count) == 0
+  }
+  if count >= 4 {
+    return lhs.loadUnaligned(as: UInt32.self) == rhs.loadUnaligned(as: UInt32.self)
+      && lhs.loadUnaligned(fromByteOffset: count - 4, as: UInt32.self)
+        == rhs.loadUnaligned(fromByteOffset: count - 4, as: UInt32.self)
+  }
+  if count == 0 {
+    return true
+  }
+  return lhs.load(as: UInt8.self) == rhs.load(as: UInt8.self)
+    && lhs.load(fromByteOffset: count >> 1, as: UInt8.self)
+      == rhs.load(fromByteOffset: count >> 1, as: UInt8.self)
+    && lhs.load(fromByteOffset: count - 1, as: UInt8.self)
+      == rhs.load(fromByteOffset: count - 1, as: UInt8.self)
 }
 
 /// Sorts `values`, whose low 32 bits are in ascending order, into ascending order.

@@ -89,12 +89,14 @@ struct CryptIndex: ~Copyable {
 
   // MARK: Lookup
 
+  @inline(__always)
   private func probe(_ key: UnsafeRawBufferPointer, hash: UInt32) -> HashProbe {
     let arena = self.arena
+    let count = key.count
     return self.table.probe(hash: hash) { slot in
-      guard Int(slot.keySize) == key.count else { return false }
-      guard key.count > 0 else { return true }
-      return memcmp(arena! + Int(slot.arenaOffset), key.baseAddress!, key.count) == 0
+      guard Int(slot.keySize) == count else { return false }
+      guard count > 0 else { return true }
+      return rawBytesEqual(arena! + Int(slot.arenaOffset), key.baseAddress!, count: count)
     }
   }
 

@@ -26,6 +26,7 @@ package struct CodedInput {
 
   // MARK: Raw
 
+  @inline(__always)
   package mutating func readRawByte() throws(CodingError) -> Int8 {
     guard self.position != self.size else { throw .truncated }
     let byte = self.base.load(fromByteOffset: self.position, as: Int8.self)
@@ -35,13 +36,21 @@ package struct CodedInput {
 
   /// Reads a varint as a 32-bit value. A ten-byte varint, such as a negative `int32`, keeps its
   /// low 32 bits, and one longer than ten bytes is malformed.
+  @inline(__always)
   package mutating func readRawVarint32() throws(CodingError) -> Int32 {
-    var tmp = try self.readRawByte()
-    if tmp >= 0 {
-      return Int32(tmp)
+    guard self.position < self.size else { throw .truncated }
+    let first = self.base.load(fromByteOffset: self.position, as: Int8.self)
+    self.position += 1
+    if first >= 0 {
+      return Int32(first)
     }
-    var result = UInt32(UInt8(bitPattern: tmp) & 0x7f)
-    tmp = try self.readRawByte()
+    return try self.readMultibyteVarint32(firstByte: first)
+  }
+
+  @inline(never)
+  private mutating func readMultibyteVarint32(firstByte first: Int8) throws(CodingError) -> Int32 {
+    var result = UInt32(UInt8(bitPattern: first) & 0x7f)
+    var tmp = try self.readRawByte()
     if tmp >= 0 {
       result |= UInt32(UInt8(bitPattern: tmp)) << 7
     } else {
@@ -73,6 +82,7 @@ package struct CodedInput {
     return Int32(bitPattern: result)
   }
 
+  @inline(__always)
   package mutating func readRawLittleEndian32() throws(CodingError) -> UInt32 {
     guard self.size - self.position >= 4 else {
       // The C++ core reads byte by byte, so a short read consumes what is left before failing.
@@ -84,6 +94,7 @@ package struct CodedInput {
     return UInt32(littleEndian: value)
   }
 
+  @inline(__always)
   package mutating func readRawLittleEndian64() throws(CodingError) -> UInt64 {
     guard self.size - self.position >= 8 else {
       self.position = self.size
@@ -114,28 +125,34 @@ package struct CodedInput {
     UInt64(bitPattern: try self.readInt64())
   }
 
+  @inline(__always)
   package mutating func readInt32() throws(CodingError) -> Int32 {
     try self.readRawVarint32()
   }
 
+  @inline(__always)
   package mutating func readUInt32() throws(CodingError) -> UInt32 {
     UInt32(bitPattern: try self.readRawVarint32())
   }
 
+  @inline(__always)
   package mutating func readBool() throws(CodingError) -> Bool {
     try self.readRawVarint32() != 0
   }
 
+  @inline(__always)
   package mutating func readFloat() throws(CodingError) -> Float {
     Float(bitPattern: try self.readRawLittleEndian32())
   }
 
+  @inline(__always)
   package mutating func readDouble() throws(CodingError) -> Double {
     Double(bitPattern: try self.readRawLittleEndian64())
   }
 
   /// Reads a length-delimited field and returns where its bytes are, as `readString` and
   /// `readData` do. With `exactly`, the field must take up the rest of the input.
+  @inline(__always)
   package mutating func readLengthDelimited(exactly: Bool = false) throws(CodingError) -> Range<Int>
   {
     let length = Int(try self.readUInt32())
@@ -147,6 +164,7 @@ package struct CodedInput {
   }
 
   /// The bytes in `range`, which must come from this input.
+  @inline(__always)
   package func bytes(in range: Range<Int>) -> UnsafeRawBufferPointer {
     UnsafeRawBufferPointer(start: self.base + range.lowerBound, count: range.count)
   }

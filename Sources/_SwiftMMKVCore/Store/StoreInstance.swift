@@ -33,9 +33,14 @@ package final class StoreInstance: Sendable {
   /// process's changes.
   @inline(__always)
   func withState<R>(_ body: (inout StoreState) -> R) -> R {
+    if !self.isMultiProcess {
+      return self.state.withLock(body)
+    }
     let (result, pending) = self.state.withLock { state in
       let result = body(&state)
-      state.buildChangeTrackerIfNeeded()
+      if state.tracksChangedKeys && state.changeTracker == nil {
+        state.buildChangeTrackerIfNeeded()
+      }
       return (result, state.takePendingContentChange())
     }
     if let pending {
@@ -389,6 +394,20 @@ extension StoreInstance {
     }
   }
 
+  /// Copies the bytes of a string or raw bytes directly into `buffer` if they fit, without an
+  /// intermediate allocation. Returns the value's byte count, or `nil` if the key has no value.
+  package func copyBytes(forKey key: String, into buffer: UnsafeMutableRawBufferPointer) -> Int? {
+    self.withValue(forKey: key) { (data) throws(CodingError) in
+      let value = try ValueDecoding.bytes(data)
+      if value.count <= buffer.count, let source = value.baseAddress, let dest = buffer.baseAddress,
+        value.count > 0
+      {
+        dest.copyMemory(from: source, byteCount: value.count)
+      }
+      return value.count
+    }
+  }
+
   /// A string, decoded straight out of the file.
   package func string(forKey key: String) -> String? {
     self.withValue(forKey: key) { (data) throws(CodingError) in
@@ -464,10 +483,70 @@ extension StoreState {
       let expiry: UInt32? =
         self.enableKeyExpire
         ? Self.expirationTime(after: expiresInSeconds) : nil
-      return value.withEncoded(expiry: expiry) { data in
-        self.setDataForKey(data, key, isDataHolder: false)
-      } ?? false
+      // Every primitive value plus an optional 4-byte expiry fits in at most 14 bytes.
+      var stack: (UInt64, UInt64) = (0, 0)
+      return withUnsafeMutableBytes(of: &stack) { raw in
+        let base = raw.baseAddress!
+        var count = 0
+        switch value {
+        case .bool(let v):
+          base.storeBytes(of: UInt8(v ? 1 : 0), as: UInt8.self)
+          count = 1
+        case .int32(let v):
+          if v >= 0 {
+            count = Self.writeVarint64Unchecked(UInt64(UInt32(v)), to: base)
+          } else {
+            count = Self.writeVarint64Unchecked(UInt64(bitPattern: Int64(v)), to: base)
+          }
+        case .uint32(let v):
+          count = Self.writeVarint64Unchecked(UInt64(v), to: base)
+        case .int64(let v):
+          count = Self.writeVarint64Unchecked(UInt64(bitPattern: v), to: base)
+        case .uint64(let v):
+          count = Self.writeVarint64Unchecked(v, to: base)
+        case .float(let v):
+          base.storeBytes(of: v.bitPattern.littleEndian, as: UInt32.self)
+          count = 4
+        case .double(let v):
+          base.storeBytes(of: v.bitPattern.littleEndian, as: UInt64.self)
+          count = 8
+        case .bytes, .strings:
+          return false
+        }
+        if let expiry {
+          base.storeBytes(of: expiry.littleEndian, toByteOffset: count, as: UInt32.self)
+          count += 4
+        }
+        return self.setDataForKey(
+          UnsafeRawBufferPointer(start: base, count: count),
+          key,
+          isDataHolder: false
+        )
+      }
     }
+  }
+
+  @inline(__always)
+  private static func writeVarint64Unchecked(_ value: UInt64, to dest: UnsafeMutableRawPointer)
+    -> Int
+  {
+    if value < 0x80 {
+      dest.storeBytes(of: UInt8(value), as: UInt8.self)
+      return 1
+    }
+    var bits = value
+    var written = 0
+    while bits > 0x7f {
+      dest.storeBytes(
+        of: UInt8(truncatingIfNeeded: bits & 0x7f) | 0x80,
+        toByteOffset: written,
+        as: UInt8.self
+      )
+      written += 1
+      bits >>= 7
+    }
+    dest.storeBytes(of: UInt8(bits), toByteOffset: written, as: UInt8.self)
+    return written + 1
   }
 
   /// `setDataForKey(data, key, expireDuration, isDataHolder)`: adds the expiry time when the store
@@ -533,6 +612,11 @@ extension StoreInstance {
     self.withState { $0.allKeys() }
   }
 
+  /// Every key as a `Set`, built directly without an intermediate array.
+  package var keySet: Set<String> {
+    self.withState { $0.allKeySet() }
+  }
+
   package func contains(_ key: String) -> Bool {
     withKeyBytes(key) { key in
       self.withState { $0.contains(key) }
@@ -542,28 +626,39 @@ extension StoreInstance {
 
 extension StoreState {
   mutating func allKeys() -> [String] {
-    self.checkLoadData()
-    self.filterExpiredKeysBeforeListing()
+    var keys = [String]()
+    self.forEachLiveKey(reserve: { keys.reserveCapacity($0) }) { keys.append($0) }
+    return keys
+  }
+
+  mutating func allKeySet() -> Set<String> {
+    var keys = Set<String>()
+    self.forEachLiveKey(reserve: { keys.reserveCapacity($0) }) { keys.insert($0) }
+    return keys
+  }
+
+  private mutating func forEachLiveKey(reserve: (Int) -> Void, _ body: (String) -> Void) {
     // A plain-text store's keys are read from the file, which another process must not rewrite
-    // or shrink meanwhile. The C++ core keeps copies of the keys, and so reads them unlocked.
+    // or shrink meanwhile. Take the shared lock once; only filter expired keys when enabled.
     self.lockProcess(.shared)
     defer { self.unlockProcess(.shared) }
     self.checkLoadData()
+    if self.enableKeyExpire {
+      self.filterExpiredKeysBeforeListing()
+      self.checkLoadData()
+    }
     if self.crypter != nil {
-      var keys = [String]()
-      keys.reserveCapacity(self.dicCrypt.count)
+      reserve(self.dicCrypt.count)
       self.dicCrypt.forEachEntry { slot, _ in
-        keys.append(String(decoding: self.dicCrypt.key(at: slot), as: UTF8.self))
+        body(String(decoding: self.dicCrypt.key(at: slot), as: UTF8.self))
       }
-      return keys
+      return
     }
-    guard let base = self.dataBase else { return [] }
-    var keys = [String]()
-    keys.reserveCapacity(self.dic.count)
+    guard let base = self.dataBase else { return }
+    reserve(self.dic.count)
     self.dic.forEachRecord { _, location in
-      keys.append(String(decoding: RecordIndex.key(at: location, in: base), as: UTF8.self))
+      body(String(decoding: RecordIndex.key(at: location, in: base), as: UTF8.self))
     }
-    return keys
   }
 
   mutating func filterExpiredKeysBeforeListing() {
@@ -667,10 +762,12 @@ extension StoreState {
     guard let slot = self.dic.slot(of: key, base: self.dataBase) else { return false }
     let version = self.dic.version
     self.hasFullWriteback = false
-    let result =
-      self.enableKeyExpire
-      ? self.appendDataWithKey(empty, key: key, isDataHolder: false)
-      : self.appendDataWithKey(empty, holderOf: key, isDataHolder: false)
+    let result = self.appendDataWithKey(
+      empty,
+      key: key,
+      isDataHolder: false,
+      checkLimitAfterSpace: !self.enableKeyExpire
+    )
     guard result != nil else { return false }
     // Making space can remove expired keys, which moves others between slots.
     if self.dic.version == version {

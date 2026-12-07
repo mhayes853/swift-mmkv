@@ -47,45 +47,54 @@ package struct RecordIndex: ~Copyable {
   // MARK: Keys
 
   /// The hash of `key` in this index.
+  @inline(__always)
   package func hash(_ key: UnsafeRawBufferPointer) -> UInt32 {
     self.table.hash(key)
   }
 
   /// The bytes of the key of the record at `location`.
+  @inline(__always)
   package static func key(at location: RecordLocation, in base: UnsafeRawPointer)
     -> UnsafeRawBufferPointer
   {
-    let start = Int(location.offset) + pbRawVarint32Size(UInt32(location.keySize))
-    return UnsafeRawBufferPointer(start: base + start, count: Int(location.keySize))
+    let keySize = Int(location.keySize)
+    let prefix = keySize < 0x80 ? 1 : pbRawVarint32Size(UInt32(keySize))
+    return UnsafeRawBufferPointer(start: base + Int(location.offset) + prefix, count: keySize)
   }
 
   /// The bytes of the value of the record at `location`.
+  @inline(__always)
   package static func value(at location: RecordLocation, in base: UnsafeRawPointer)
     -> UnsafeRawBufferPointer
   {
     UnsafeRawBufferPointer(start: base + location.valueOffset, count: Int(location.valueSize))
   }
 
+  @inline(__always)
   private static func matches(
     _ key: UnsafeRawBufferPointer,
     _ location: RecordLocation,
     _ base: UnsafeRawPointer?
   ) -> Bool {
-    guard Int(location.keySize) == key.count else { return false }
-    guard key.count > 0 else { return true }
+    let count = key.count
+    guard Int(location.keySize) == count else { return false }
+    guard count > 0 else { return true }
     guard let base, let keyStart = key.baseAddress else { return false }
-    return memcmp(Self.key(at: location, in: base).baseAddress!, keyStart, key.count) == 0
+    let prefix = count < 0x80 ? 1 : pbRawVarint32Size(UInt32(count))
+    return rawBytesEqual(base + Int(location.offset) + prefix, keyStart, count: count)
   }
 
   // MARK: Lookup
 
   /// Finds `key`, whose hash is `hash`.
+  @inline(__always)
   package func probe(_ key: UnsafeRawBufferPointer, hash: UInt32, base: UnsafeRawPointer?) -> Probe
   {
     self.table.probe(hash: hash) { Self.matches(key, $0.location, base) }
   }
 
   /// The slot holding `key`, if it is in the index.
+  @inline(__always)
   package func slot(of key: UnsafeRawBufferPointer, base: UnsafeRawPointer?) -> Int? {
     guard self.table.count > 0 else { return nil }
     if case .found(let slot) = self.probe(key, hash: self.hash(key), base: base) {
@@ -94,6 +103,7 @@ package struct RecordIndex: ~Copyable {
     return nil
   }
 
+  @inline(__always)
   package func location(of key: UnsafeRawBufferPointer, base: UnsafeRawPointer?)
     -> RecordLocation?
   {

@@ -111,12 +111,7 @@ extension SwiftEngine {
   }
 
   func copyBytes(forKey key: String, into buffer: UnsafeMutableRawBufferPointer) -> Int? {
-    // The value is copied out of the store first. The C++ core copies it once.
-    guard let bytes = self.store.bytes(forKey: key) else { return nil }
-    if bytes.count <= buffer.count {
-      buffer.copyBytes(from: bytes)
-    }
-    return bytes.count
+    self.store.copyBytes(forKey: key, into: buffer)
   }
 }
 
@@ -181,7 +176,7 @@ extension SwiftEngine {
   }
 
   var keys: Set<String> {
-    Set(self.store.keys)
+    self.store.keySet
   }
 
   func contains(_ key: String) -> Bool {

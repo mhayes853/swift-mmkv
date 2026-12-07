@@ -90,10 +90,12 @@ extension StoreState {
       // That destroys the record the metadata describes before the metadata describes the new
       // one, so a process that stops in between loses the key. Appending leaves the old record
       // in place until the metadata is updated.
-      location =
-        self.enableKeyExpire
-        ? self.appendDataWithKey(data, key: key, isDataHolder: isDataHolder)
-        : self.appendDataWithKey(data, holderOf: key, isDataHolder: isDataHolder)
+      location = self.appendDataWithKey(
+        data,
+        key: key,
+        isDataHolder: isDataHolder,
+        checkLimitAfterSpace: !self.enableKeyExpire
+      )
     } else {
       location = self.appendDataWithKey(data, key: key, isDataHolder: isDataHolder)
     }
@@ -133,6 +135,7 @@ extension StoreState {
   }
 
   struct EncodedEntrySize {
+    var keyValueSize: Int
     var valueLength: Int
     var totalSize: Int
   }
@@ -141,6 +144,7 @@ extension StoreState {
   ///
   /// - Parameter needsPlainHolder: Whether the record must fit the plain-text index, which keeps
   ///   the size of the key and the two length prefixes in 16 bits.
+  @inline(__always)
   static func encodedEntrySize(
     keyLength: Int,
     dataLength: Int,
@@ -152,25 +156,32 @@ extension StoreState {
     else {
       return nil
     }
-    let keyValueSize =
-      pbRawVarint32Size(UInt32(keyLength)) + keyLength + pbRawVarint32Size(UInt32(valueLength))
+    let keyPrefix = keyLength < 0x80 ? 1 : pbRawVarint32Size(UInt32(keyLength))
+    let valuePrefix = valueLength < 0x80 ? 1 : pbRawVarint32Size(UInt32(valueLength))
+    let keyValueSize = keyPrefix + keyLength + valuePrefix
     if needsPlainHolder && keyValueSize > Int(UInt16.max) {
       return nil
     }
     let totalSize = keyValueSize + valueLength
     guard totalSize <= Int(UInt32.max) else { return nil }
-    return EncodedEntrySize(valueLength: valueLength, totalSize: totalSize)
+    return EncodedEntrySize(
+      keyValueSize: keyValueSize,
+      valueLength: valueLength,
+      totalSize: totalSize
+    )
   }
 
-  /// The size of a record of `data` for `key`, or `nil`, with an error logged, if it cannot be
-  /// written: the checks that `doAppendDataWithKey` and `doOverrideDataWithKey` start with.
-  @inline(__always)
-  private func checkedEntrySize(
+  /// Appends a record for `key` (`appendDataWithKey(data, key)` and `doAppendDataWithKey`).
+  ///
+  /// - Parameter checkLimitAfterSpace: When overwriting an existing key in a non-expiring
+  ///   plain-text store, makes space before checking `itemSizeLimit`, matching the C++ core's
+  ///   `appendDataWithKey(data, kvHolder)` without doing space or size checks twice.
+  mutating func appendDataWithKey(
     _ data: UnsafeRawBufferPointer,
     key: UnsafeRawBufferPointer,
     isDataHolder: Bool,
-    function: StaticString = #function
-  ) -> EncodedEntrySize? {
+    checkLimitAfterSpace: Bool = false
+  ) -> RecordLocation? {
     guard
       let entry = Self.encodedEntrySize(
         keyLength: key.count,
@@ -180,97 +191,110 @@ extension StoreState {
       )
     else {
       Log.error(
-        "[\(self.id)] reject unrepresentable key/value lengths, key=\(key.count), value=\(data.count)",
-        function: function
+        "[\(self.id)] reject unrepresentable key/value lengths, key=\(key.count), value=\(data.count)"
       )
       return nil
     }
-    return self.checkSizeLimit(entry.totalSize) ? entry : nil
-  }
-
-  /// Appends a record for `key` (`appendDataWithKey(data, key)` and `doAppendDataWithKey`).
-  mutating func appendDataWithKey(
-    _ data: UnsafeRawBufferPointer,
-    key: UnsafeRawBufferPointer,
-    isDataHolder: Bool
-  ) -> RecordLocation? {
-    guard let entry = self.checkedEntrySize(data, key: key, isDataHolder: isDataHolder) else {
+    if !checkLimitAfterSpace && !self.checkSizeLimit(entry.totalSize) {
       return nil
     }
-    self.lockProcess(.exclusive)
-    defer { self.unlockProcess(.exclusive) }
     guard self.ensureMemorySize(entry.totalSize), self.isFileValid else { return nil }
+    if checkLimitAfterSpace && !self.checkSizeLimit(entry.totalSize) {
+      return nil
+    }
+    guard let outputState = self.output,
+      outputState.size - outputState.position >= entry.totalSize,
+      let memory = self.file.memory
+    else {
+      Log.error("\(CodingError.outOfSpace)")
+      return nil
+    }
     if CryptEntry.isValueStoredAsOffset(entry.valueLength), let state = self.crypter?.state {
       self.appendState = state
     }
-    do throws(CodingError) {
-      try self.withOutput { (output) throws(CodingError) in
-        try Self.writeRecord(
-          to: &output,
-          key: key,
-          data: data,
-          isDataHolder: isDataHolder,
-          valueLength: entry.valueLength
-        )
-      }
-    } catch {
-      Log.error("\(error)")
-      return nil
-    }
     let offset = self.actualSize
-    let pointer = self.file.memory! + fixed32Size + self.actualSize
-    // The value ends the record.
-    self.trackAppend(
+    let pointer = memory + fixed32Size + outputState.position
+    Self.writeRecordUnchecked(
+      to: pointer,
       key: key,
-      value: UnsafeRawBufferPointer(
-        start: pointer + (entry.totalSize - entry.valueLength),
-        count: entry.valueLength
-      )
+      data: data,
+      isDataHolder: isDataHolder,
+      valueLength: entry.valueLength
     )
-    self.crypter?.encrypt(pointer, pointer, count: entry.totalSize)
-    self.actualSize += entry.totalSize
-    self.updateCRCDigest(UnsafeRawBufferPointer(start: pointer, count: entry.totalSize))
-    return RecordLocation(keySize: key.count, valueSize: entry.valueLength, offset: offset)
-  }
-
-  /// Appends a record for `key`, which the index holds (`appendDataWithKey(data, kvHolder)`).
-  ///
-  /// The C++ core copies the length-delimited key from the key's current record. The record holds
-  /// the same bytes as `key`, so this writes `key` instead, but makes space before checking the
-  /// size limit, as the C++ core does.
-  mutating func appendDataWithKey(
-    _ data: UnsafeRawBufferPointer,
-    holderOf key: UnsafeRawBufferPointer,
-    isDataHolder: Bool
-  ) -> RecordLocation? {
-    self.lockProcess(.exclusive)
-    defer { self.unlockProcess(.exclusive) }
-    guard
-      let entry = Self.encodedEntrySize(
-        keyLength: key.count,
-        dataLength: data.count,
-        isDataHolder: isDataHolder,
-        needsPlainHolder: true
-      ),
-      self.ensureMemorySize(entry.totalSize)
-    else {
-      return nil
+    self.output = OutputState(
+      position: outputState.position + entry.totalSize,
+      size: outputState.size
+    )
+    // The value ends the record.
+    if self.changeTracker != nil {
+      self.trackAppend(
+        key: key,
+        value: UnsafeRawBufferPointer(
+          start: pointer + entry.keyValueSize,
+          count: entry.valueLength
+        )
+      )
     }
-    return self.appendDataWithKey(data, key: key, isDataHolder: isDataHolder)
+    self.crypter?.encrypt(pointer, pointer, count: entry.totalSize)
+    self.actualSize = offset + entry.totalSize
+    self.updateCRCDigest(UnsafeRawBufferPointer(start: pointer, count: entry.totalSize))
+    return RecordLocation(
+      computedKVSize: UInt16(truncatingIfNeeded: entry.keyValueSize),
+      keySize: UInt16(truncatingIfNeeded: key.count),
+      valueSize: UInt32(truncatingIfNeeded: entry.valueLength),
+      offset: UInt32(truncatingIfNeeded: offset)
+    )
   }
 
-  private static func writeRecord(
-    to output: inout CodedOutput,
+  @inline(__always)
+  private static func writeVarint32Unchecked(_ value: UInt32, to dest: UnsafeMutableRawPointer)
+    -> Int
+  {
+    if value < 0x80 {
+      dest.storeBytes(of: UInt8(value), as: UInt8.self)
+      return 1
+    }
+    var bits = value
+    var written = 0
+    while bits > 0x7f {
+      dest.storeBytes(
+        of: UInt8(truncatingIfNeeded: bits & 0x7f) | 0x80,
+        toByteOffset: written,
+        as: UInt8.self
+      )
+      written += 1
+      bits >>= 7
+    }
+    dest.storeBytes(of: UInt8(bits), toByteOffset: written, as: UInt8.self)
+    return written + 1
+  }
+
+  @inline(__always)
+  private static func writeRecordUnchecked(
+    to dest: UnsafeMutableRawPointer,
     key: UnsafeRawBufferPointer,
     data: UnsafeRawBufferPointer,
     isDataHolder: Bool,
     valueLength: Int
-  ) throws(CodingError) {
-    try output.writeData(key)
-    if isDataHolder {
-      try output.writeRawVarint32(UInt32(valueLength))
+  ) {
+    var offset = Self.writeVarint32Unchecked(UInt32(truncatingIfNeeded: key.count), to: dest)
+    if let keyBase = key.baseAddress, key.count > 0 {
+      (dest + offset).copyMemory(from: keyBase, byteCount: key.count)
+      offset += key.count
     }
-    try output.writeData(data)
+    if isDataHolder {
+      offset += Self.writeVarint32Unchecked(
+        UInt32(truncatingIfNeeded: valueLength),
+        to: dest + offset
+      )
+    }
+    offset += Self.writeVarint32Unchecked(
+      UInt32(truncatingIfNeeded: data.count),
+      to: dest + offset
+    )
+    if let dataBase = data.baseAddress, data.count > 0 {
+      (dest + offset).copyMemory(from: dataBase, byteCount: data.count)
+    }
   }
 
   /// Whether a record of `size` is within the item size limit (`checkSizeLimit`).
