@@ -1,3 +1,5 @@
+import CSwiftMMKVCrypto
+
 // MMKV's inter-process locks, from InterProcessLock.h, InterProcessLock.cpp, and
 // InterProcessLock_Android.cpp.
 
@@ -279,34 +281,34 @@ package struct InterProcessLock {
 
 /// A recursive mutex, MMKV's `ThreadLock`.
 package final class ThreadLock: @unchecked Sendable {
-  private let mutex: UnsafeMutablePointer<pthread_mutex_t>
+  private let rawLock: UnsafeMutablePointer<swiftmmkv_recursive_lock>
 
   package init() {
-    self.mutex = .allocate(capacity: 1)
-    var attributes = pthread_mutexattr_t()
-    pthread_mutexattr_init(&attributes)
-    pthread_mutexattr_settype(&attributes, Int32(PTHREAD_MUTEX_RECURSIVE))
-    pthread_mutex_init(self.mutex, &attributes)
-    pthread_mutexattr_destroy(&attributes)
+    self.rawLock = .allocate(capacity: 1)
+    swiftmmkv_recursive_lock_init(self.rawLock)
   }
 
   deinit {
-    pthread_mutex_destroy(self.mutex)
-    self.mutex.deallocate()
+    swiftmmkv_recursive_lock_destroy(self.rawLock)
+    self.rawLock.deallocate()
   }
 
+  @inline(__always)
   package func lock() {
-    pthread_mutex_lock(self.mutex)
+    swiftmmkv_recursive_lock_lock(self.rawLock)
   }
 
+  @inline(__always)
   package func unlock() {
-    pthread_mutex_unlock(self.mutex)
+    swiftmmkv_recursive_lock_unlock(self.rawLock)
   }
 
+  @inline(__always)
   package func tryLock() -> Bool {
-    pthread_mutex_trylock(self.mutex) == 0
+    swiftmmkv_recursive_lock_trylock(self.rawLock)
   }
 
+  @inline(__always)
   package func withLock<R, E: Error>(_ body: () throws(E) -> R) throws(E) -> R {
     self.lock()
     defer { self.unlock() }

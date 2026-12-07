@@ -8,9 +8,14 @@
 #ifndef CSWIFTMMKVCRYPTO_H
 #define CSWIFTMMKVCRYPTO_H
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#if defined(__APPLE__)
+#  include <os/lock.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -77,6 +82,156 @@ bool swiftmmkv_crc32_uses_hardware(void);
 
 /// ``swiftmmkv_crc32`` computed with zlib only, so tests can compare it with the instructions.
 uint32_t swiftmmkv_crc32_zlib(uint32_t crc, const uint8_t *_Nullable data, size_t length);
+
+// A recursive lock built over `os_unfair_lock` on Apple platforms and a non-recursive
+// `pthread_mutex_t` elsewhere, with an atomic owner check for recursion and an in-use flag for
+// `StoreLock`. Defined `static inline` so every call stays in the caller without extra symbols.
+
+typedef struct swiftmmkv_recursive_lock {
+#if defined(__APPLE__)
+  os_unfair_lock raw_lock;
+#else
+  pthread_mutex_t raw_lock;
+#endif
+  uintptr_t owner;
+  uint32_t depth;
+  bool is_accessing;
+} swiftmmkv_recursive_lock;
+
+static inline void swiftmmkv_recursive_lock_init(swiftmmkv_recursive_lock *_Nonnull lock) {
+#if defined(__APPLE__)
+  lock->raw_lock = OS_UNFAIR_LOCK_INIT;
+#else
+  pthread_mutexattr_t attr;
+  pthread_mutexattr_init(&attr);
+  pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_NORMAL);
+  pthread_mutex_init(&lock->raw_lock, &attr);
+  pthread_mutexattr_destroy(&attr);
+#endif
+  lock->owner = 0;
+  lock->depth = 0;
+  lock->is_accessing = false;
+}
+
+static inline void swiftmmkv_recursive_lock_destroy(swiftmmkv_recursive_lock *_Nonnull lock) {
+#if !defined(__APPLE__)
+  pthread_mutex_destroy(&lock->raw_lock);
+#else
+  (void)lock;
+#endif
+}
+
+static inline void swiftmmkv_recursive_lock_lock(swiftmmkv_recursive_lock *_Nonnull lock) {
+  uintptr_t self = (uintptr_t)pthread_self();
+  if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) == self) {
+    lock->depth += 1;
+    return;
+  }
+#if defined(__APPLE__)
+  os_unfair_lock_lock(&lock->raw_lock);
+#else
+  pthread_mutex_lock(&lock->raw_lock);
+#endif
+  __atomic_store_n(&lock->owner, self, __ATOMIC_RELAXED);
+  lock->depth = 1;
+}
+
+static inline bool swiftmmkv_recursive_lock_trylock(swiftmmkv_recursive_lock *_Nonnull lock) {
+  uintptr_t self = (uintptr_t)pthread_self();
+  if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) == self) {
+    lock->depth += 1;
+    return true;
+  }
+#if defined(__APPLE__)
+  if (!os_unfair_lock_trylock(&lock->raw_lock)) {
+    return false;
+  }
+#else
+  if (pthread_mutex_trylock(&lock->raw_lock) != 0) {
+    return false;
+  }
+#endif
+  __atomic_store_n(&lock->owner, self, __ATOMIC_RELAXED);
+  lock->depth = 1;
+  return true;
+}
+
+static inline void swiftmmkv_recursive_lock_unlock(swiftmmkv_recursive_lock *_Nonnull lock) {
+  lock->depth -= 1;
+  if (__builtin_expect(lock->depth == 0, 1)) {
+    __atomic_store_n(&lock->owner, 0, __ATOMIC_RELAXED);
+#if defined(__APPLE__)
+    os_unfair_lock_unlock(&lock->raw_lock);
+#else
+    pthread_mutex_unlock(&lock->raw_lock);
+#endif
+  }
+}
+
+// Acquires the lock if needed and marks the protected state as in use.
+// Returns 1 if this call acquired the lock, 2 if this thread already held it, or 0 if the
+// protected state is already in use on this thread.
+static inline int swiftmmkv_recursive_lock_enter(swiftmmkv_recursive_lock *_Nonnull lock) {
+  uintptr_t self = (uintptr_t)pthread_self();
+  if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) == self) {
+    if (__builtin_expect(lock->is_accessing, 0)) {
+      return 0;
+    }
+    lock->is_accessing = true;
+    return 2;
+  }
+#if defined(__APPLE__)
+  os_unfair_lock_lock(&lock->raw_lock);
+#else
+  pthread_mutex_lock(&lock->raw_lock);
+#endif
+  __atomic_store_n(&lock->owner, self, __ATOMIC_RELAXED);
+  lock->depth = 1;
+  lock->is_accessing = true;
+  return 1;
+}
+
+// Non-blocking variant of `swiftmmkv_recursive_lock_enter`.
+// Returns 1 if acquired, 2 if already held by this thread, or 0 if contended or already in use.
+static inline int swiftmmkv_recursive_lock_try_enter(swiftmmkv_recursive_lock *_Nonnull lock) {
+  uintptr_t self = (uintptr_t)pthread_self();
+  if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) == self) {
+    if (lock->is_accessing) {
+      return 0;
+    }
+    lock->is_accessing = true;
+    return 2;
+  }
+#if defined(__APPLE__)
+  if (!os_unfair_lock_trylock(&lock->raw_lock)) {
+    return 0;
+  }
+#else
+  if (pthread_mutex_trylock(&lock->raw_lock) != 0) {
+    return 0;
+  }
+#endif
+  __atomic_store_n(&lock->owner, self, __ATOMIC_RELAXED);
+  lock->depth = 1;
+  lock->is_accessing = true;
+  return 1;
+}
+
+static inline void swiftmmkv_recursive_lock_leave(
+  swiftmmkv_recursive_lock *_Nonnull lock, int token) {
+  lock->is_accessing = false;
+  if (token == 1) {
+    lock->depth -= 1;
+    if (__builtin_expect(lock->depth == 0, 1)) {
+      __atomic_store_n(&lock->owner, 0, __ATOMIC_RELAXED);
+#if defined(__APPLE__)
+      os_unfair_lock_unlock(&lock->raw_lock);
+#else
+      pthread_mutex_unlock(&lock->raw_lock);
+#endif
+    }
+  }
+}
 
 #ifdef __cplusplus
 }
