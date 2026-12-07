@@ -164,7 +164,7 @@ extension StoreState {
     let metaInfo = MetaInfo.Summary(reading: self.metaFile.memory!)
     if self.metaInfo.sequence != metaInfo.sequence {
       // Another process rewrote the file.
-      let tracker = self.changeTracker
+      let tracker = self.changeTracker.take()
       self.clearMemoryCache()
       self.loadFromFile()
       self.notifyContentChanged(self.trackRewrite(from: tracker))
@@ -175,8 +175,9 @@ extension StoreState {
     {
       // Another process appended to it.
       let position = self.actualSize
-      let tracker = self.changeTracker
+      let tracker = self.changeTracker.take()
       if self.partialLoadFromFile() {
+        self.changeTracker = tracker
         self.notifyContentChanged(self.trackAppendedRecords(from: position))
       } else {
         // The appended data did not match its checksum, and everything was loaded again.

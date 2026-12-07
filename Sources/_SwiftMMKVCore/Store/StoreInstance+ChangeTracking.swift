@@ -33,37 +33,212 @@ package enum ContentChange: Equatable, Sendable {
 
 /// A fingerprint of each key's value, as this instance last saw the file.
 ///
+/// Keys are kept in a single arena behind a ``SlotTable``, so updating an existing key's
+/// fingerprint or comparing keys across a rewrite decodes no `String` and makes no allocation.
+///
 /// A value is fingerprinted as it is stored: the bytes of its record's value, decrypted, with
 /// the length of a string or byte value and any expiry time. The key is not part of it.
-struct ChangeTracker {
-  var fingerprints: [String: UInt64]
+struct ChangeTracker: ~Copyable {
+  struct Slot: HashTableSlot {
+    var hash: UInt32
+    var arenaOffset: UInt32
+    var keySize: UInt16
+    var fingerprint: UInt64
+
+    static var empty: Slot {
+      Slot(hash: 0, arenaOffset: 0, keySize: 0, fingerprint: 0)
+    }
+  }
+
+  private var table = SlotTable<Slot>()
+  private var arena: UnsafeMutableRawPointer?
+  private var arenaCapacity = 0
+  private var arenaUsed = 0
+  private var arenaGarbage = 0
 
   /// The longest value that is its own fingerprint.
   static let maxInlineCount = 7
+
+  private static let hashSeed = UInt64.random(in: .min ... .max)
+
+  init(minimumCapacity: Int = 0) {
+    if minimumCapacity > 0 {
+      self.table.reserveCapacity(minimumCapacity)
+    }
+  }
+
+  deinit {
+    free(self.arena)
+  }
+
+  var count: Int {
+    self.table.count
+  }
 
   /// The fingerprint of a value whose stored bytes are `value`.
   ///
   /// A value of up to ``maxInlineCount`` bytes, as most numbers, booleans and short strings are,
   /// is its own fingerprint: its bytes, with its length in the top byte. So two such values have
   /// the same fingerprint exactly when they are the same. A longer value's fingerprint is a hash
-  /// of its bytes, which matches another value's only by a 1 in 2^64 chance.
+  /// of its bytes whose top byte is at least 8, so it never collides with an inline value.
+  @inline(__always)
   static func fingerprint(_ value: UnsafeRawBufferPointer) -> UInt64 {
-    if value.count <= Self.maxInlineCount {
+    let count = value.count
+    if count <= Self.maxInlineCount {
       var bytes: UInt64 = 0
-      withUnsafeMutableBytes(of: &bytes) { $0.copyMemory(from: value) }
-      return UInt64(value.count) << 56 | UInt64(littleEndian: bytes)
+      if let base = value.baseAddress, count > 0 {
+        withUnsafeMutableBytes(of: &bytes) {
+          $0.baseAddress!.copyMemory(from: base, byteCount: count)
+        }
+      }
+      return UInt64(count) << 56 | UInt64(littleEndian: bytes)
     }
-    var hasher = Hasher()
-    hasher.combine(bytes: value)
-    return UInt64(bitPattern: Int64(hasher.finalize()))
+    let base = value.baseAddress!
+    var hash = Self.hashSeed ^ (UInt64(count) &* 0x9E37_79B9_7F4A_7C15)
+    if count <= 16 {
+      let a = base.loadUnaligned(as: UInt64.self)
+      let b = base.loadUnaligned(fromByteOffset: count - 8, as: UInt64.self)
+      hash = Self.mix(hash ^ a, 0xA076_1D64_78BD_642F ^ b)
+      hash = Self.mix(hash, 0x8EBC_6AF0_9C88_C6E3)
+    } else {
+      var index = 0
+      while count - index >= 8 {
+        let word = base.loadUnaligned(fromByteOffset: index, as: UInt64.self)
+        hash = Self.mix(hash ^ word, 0xA076_1D64_78BD_642F)
+        index += 8
+      }
+      let tail = base.loadUnaligned(fromByteOffset: count - 8, as: UInt64.self)
+      hash = Self.mix(hash ^ tail, 0xE703_7ED1_A0B4_28DB)
+      hash = Self.mix(hash, 0x8EBC_6AF0_9C88_C6E3)
+    }
+    // Reserve top-byte values 0..7 exclusively for inline fingerprints.
+    if (hash >> 56) <= UInt64(Self.maxInlineCount) {
+      hash |= 0x0800_0000_0000_0000
+    }
+    return hash
+  }
+
+  @inline(__always)
+  private static func mix(_ a: UInt64, _ b: UInt64) -> UInt64 {
+    let product = a.multipliedFullWidth(by: b)
+    return product.high ^ product.low
+  }
+
+  @inline(__always)
+  private func probe(_ key: UnsafeRawBufferPointer, hash: UInt32) -> HashProbe {
+    let arena = self.arena
+    let count = key.count
+    return self.table.probe(hash: hash) { slot in
+      guard Int(slot.keySize) == count else { return false }
+      guard count > 0 else { return true }
+      return rawBytesEqual(arena! + Int(slot.arenaOffset), key.baseAddress!, count: count)
+    }
+  }
+
+  @inline(__always)
+  func fingerprint(of key: UnsafeRawBufferPointer) -> UInt64? {
+    guard self.table.count > 0 else { return nil }
+    let hash = self.table.hash(key)
+    if case .found(let index) = self.probe(key, hash: hash) {
+      return self.table[index].fingerprint
+    }
+    return nil
+  }
+
+  @inline(__always)
+  func contains(_ key: UnsafeRawBufferPointer) -> Bool {
+    self.fingerprint(of: key) != nil
+  }
+
+  func forEachKey(_ body: (UnsafeRawBufferPointer) -> Void) {
+    let arena = self.arena
+    self.table.forEachSlot { _, slot in
+      let bytes = UnsafeRawBufferPointer(
+        start: arena.map { $0 + Int(slot.arenaOffset) },
+        count: Int(slot.keySize)
+      )
+      body(bytes)
+    }
+  }
+
+  /// Records that `key` now has `fingerprint`.
+  mutating func set(_ fingerprint: UInt64, for key: UnsafeRawBufferPointer) {
+    let hash = self.table.hash(key)
+    switch self.probe(key, hash: hash) {
+    case .found(let index):
+      self.table[index].fingerprint = fingerprint
+    case .vacant(let index):
+      let offset = self.appendKey(key)
+      self.table.insert(
+        Slot(
+          hash: hash,
+          arenaOffset: UInt32(truncatingIfNeeded: offset),
+          keySize: UInt16(truncatingIfNeeded: key.count),
+          fingerprint: fingerprint
+        ),
+        at: index
+      )
+    }
   }
 
   /// Records that `key` now has `value`, or no value when `value` is empty.
-  mutating func record(_ key: String, value: UnsafeRawBufferPointer) {
+  mutating func record(_ key: UnsafeRawBufferPointer, value: UnsafeRawBufferPointer) {
     if value.isEmpty {
-      self.fingerprints.removeValue(forKey: key)
-    } else {
-      self.fingerprints[key] = Self.fingerprint(value)
+      guard self.table.count > 0 else { return }
+      let hash = self.table.hash(key)
+      if case .found(let index) = self.probe(key, hash: hash) {
+        self.arenaGarbage += Int(self.table[index].keySize)
+        self.table.remove(at: index)
+        self.compactIfNeeded()
+      }
+      return
+    }
+    self.set(Self.fingerprint(value), for: key)
+  }
+
+  private mutating func appendKey(_ key: UnsafeRawBufferPointer) -> Int {
+    let size = key.count
+    if self.arenaUsed + size > self.arenaCapacity {
+      var capacity = max(self.arenaCapacity, 256)
+      while capacity < self.arenaUsed + size {
+        capacity *= 2
+      }
+      self.resizeArena(to: capacity)
+    }
+    let start = self.arenaUsed
+    if let source = key.baseAddress, size > 0 {
+      (self.arena! + start).copyMemory(from: source, byteCount: size)
+    }
+    self.arenaUsed += size
+    return start
+  }
+
+  private mutating func resizeArena(to capacity: Int) {
+    guard let arena = realloc(self.arena, capacity) else {
+      fatalError("cannot allocate \(capacity) bytes for change tracker")
+    }
+    self.arena = arena
+    self.arenaCapacity = capacity
+  }
+
+  private mutating func compactIfNeeded() {
+    guard self.arenaGarbage > 4096, self.arenaGarbage * 2 > self.arenaUsed, let arena = self.arena
+    else { return }
+    var used = 0
+    for index in self.table.slotIndices(orderedBy: { $0.arenaOffset }) {
+      var slot = self.table[index]
+      let size = Int(slot.keySize)
+      if Int(slot.arenaOffset) != used {
+        memmove(arena + used, arena + Int(slot.arenaOffset), size)
+        slot.arenaOffset = UInt32(used)
+        self.table[index] = slot
+      }
+      used += size
+    }
+    self.arenaUsed = used
+    self.arenaGarbage = 0
+    if self.arenaCapacity > 4 * max(used, 256) {
+      self.resizeArena(to: max(used * 2, 256))
     }
   }
 }
@@ -87,25 +262,27 @@ extension StoreState {
     self.lockProcess(.shared)
     defer { self.unlockProcess(.shared) }
     guard MetaInfo.Summary(reading: self.metaFile.memory!).describes(self.metaInfo) else { return }
-    var fingerprints = [String: UInt64](minimumCapacity: self.indexCount)
-    self.forEachFingerprint { fingerprints[$0] = $1 }
-    self.changeTracker = ChangeTracker(fingerprints: fingerprints)
+    var tracker = ChangeTracker(minimumCapacity: self.indexCount)
+    self.forEachFingerprint { key, fingerprint in
+      tracker.set(fingerprint, for: key)
+    }
+    self.changeTracker = consume tracker
   }
 
-  /// Calls `body` with each key the index holds, in the order of their records, and the
-  /// fingerprint of its value.
-  private func forEachFingerprint(_ body: (String, UInt64) -> Void) {
+  /// Calls `body` with each key's raw bytes, in the order of their records, and the fingerprint
+  /// of its value.
+  private func forEachFingerprint(_ body: (UnsafeRawBufferPointer, UInt64) -> Void) {
     if self.crypter != nil {
       for slot in self.dicCrypt.slotsInRecordOrder() {
         let fingerprint = self.value(of: self.dicCrypt.entry(at: slot))
           .withBytes(ChangeTracker.fingerprint)
-        body(String(decoding: self.dicCrypt.key(at: slot), as: UTF8.self), fingerprint)
+        body(self.dicCrypt.key(at: slot), fingerprint)
       }
     } else if let base = self.dataBase {
       for slot in self.dic.slotsInRecordOrder() {
         let location = self.dic.location(at: slot)
         body(
-          String(decoding: RecordIndex.key(at: location, in: base), as: UTF8.self),
+          RecordIndex.key(at: location, in: base),
           ChangeTracker.fingerprint(RecordIndex.value(at: location, in: base))
         )
       }
@@ -116,8 +293,9 @@ extension StoreState {
 
   /// Records the record this instance just appended for `key`, whose value is `value`, empty for
   /// a removal. Called with the exclusive file lock held, before the record is encrypted.
+  @inline(__always)
   mutating func trackAppend(key: UnsafeRawBufferPointer, value: UnsafeRawBufferPointer) {
-    self.changeTracker?.record(String(decoding: key, as: UTF8.self), value: value)
+    self.changeTracker?.record(key, value: value)
   }
 
   // MARK: - Other processes' writes
@@ -132,7 +310,7 @@ extension StoreState {
     }
     for key in keys {
       withKeyBytes(key) { bytes in
-        self.getRawDataForKey(bytes).withBytes { self.changeTracker!.record(key, value: $0) }
+        self.getRawDataForKey(bytes).withBytes { self.changeTracker!.record(bytes, value: $0) }
       }
     }
     return .keys(keys)
@@ -144,10 +322,22 @@ extension StoreState {
     guard let memory = self.file.memory else { return nil }
     let data = UnsafeRawBufferPointer(start: memory + fixed32Size, count: self.actualSize)
     var keys = [String]()
-    var seen = Set<String>()
+    var seen: Set<String>?
     func collect(_ key: UnsafeRawBufferPointer) {
       let key = String(decoding: key, as: UTF8.self)
-      if seen.insert(key).inserted { keys.append(key) }
+      if keys.isEmpty {
+        keys.append(key)
+      } else if seen == nil {
+        if key != keys[0] {
+          var set = Set<String>(minimumCapacity: 4)
+          set.insert(keys[0])
+          set.insert(key)
+          seen = set
+          keys.append(key)
+        }
+      } else if seen!.insert(key).inserted {
+        keys.append(key)
+      }
     }
     let didRead: Bool
     if let crypter = self.crypter {
@@ -166,25 +356,32 @@ extension StoreState {
   ///
   /// The keys that now have a value come first, in the order of their records, and then the
   /// keys that no longer have one, sorted.
-  mutating func trackRewrite(from old: ChangeTracker?) -> ContentChange {
+  mutating func trackRewrite(from old: consuming ChangeTracker?) -> ContentChange {
     guard let old else { return .unknown }
-    var fingerprints = [String: UInt64](minimumCapacity: self.indexCount)
+    var next = ChangeTracker(minimumCapacity: self.indexCount)
     var keys = [String]()
     var keptCount = 0
     self.forEachFingerprint { key, fingerprint in
-      fingerprints[key] = fingerprint
-      switch old.fingerprints[key] {
+      next.set(fingerprint, for: key)
+      switch old.fingerprint(of: key) {
       case fingerprint?: keptCount += 1
-      case nil: keys.append(key)
+      case nil: keys.append(String(decoding: key, as: UTF8.self))
       default:
         keptCount += 1
-        keys.append(key)
+        keys.append(String(decoding: key, as: UTF8.self))
       }
     }
-    if keptCount < old.fingerprints.count {
-      keys += old.fingerprints.keys.filter { fingerprints[$0] == nil }.sorted()
+    if keptCount < old.count {
+      var removed = [String]()
+      old.forEachKey { key in
+        if !next.contains(key) {
+          removed.append(String(decoding: key, as: UTF8.self))
+        }
+      }
+      removed.sort()
+      keys.append(contentsOf: removed)
     }
-    self.changeTracker = ChangeTracker(fingerprints: fingerprints)
+    self.changeTracker = consume next
     return .keys(keys)
   }
 }
