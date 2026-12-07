@@ -15,6 +15,12 @@ package struct CipherState: Equatable, Sendable {
       }
   }
 
+  /// A state whose register is `vector`.
+  init(vector: InlineBytes16, number: UInt32) {
+    self.register = vector.storage
+    self.number = number
+  }
+
   /// A state whose register is the 16 bytes at `vector`.
   init(vector: UnsafeRawPointer, number: UInt32) {
     self.number = number
@@ -70,6 +76,17 @@ package struct AESCryptor: @unchecked Sendable {
   /// Starts a new stream from `iv`, or from the key's first 16 bytes (`resetIV`).
   package mutating func resetIV(_ iv: [UInt8]? = nil) {
     self.state = Self.startState(iv: iv, key: self.key)
+    self.streamStart = self.state
+  }
+
+  /// Starts a new stream from an inline 16-byte IV, or from the key's first 16 bytes, without
+  /// allocating.
+  mutating func resetIV(_ iv: InlineBytes16?) {
+    if let iv {
+      self.state = CipherState(vector: iv, number: 0)
+    } else {
+      self.state = CipherState(vector: InlineBytes16(self.key), number: 0)
+    }
     self.streamStart = self.state
   }
 
@@ -157,10 +174,15 @@ package struct AESCryptor: @unchecked Sendable {
     return state
   }
 
+  /// A random 16-byte IV stored inline, without allocating.
+  static func randomIVBytes() -> InlineBytes16 {
+    var generator = SystemRandomNumberGenerator()
+    return InlineBytes16(storage: (generator.next(), generator.next()))
+  }
+
   /// A random IV (`fillRandomIV`).
   package static func randomIV() -> [UInt8] {
-    var generator = SystemRandomNumberGenerator()
-    return (0..<Self.ivLength).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+    Self.randomIVBytes().bytes
   }
 }
 

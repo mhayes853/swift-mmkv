@@ -15,7 +15,7 @@ extension StoreState {
       self.loadMetaInfoAndCheck()
     }
     if self.metaInfo.version >= MetaInfo.Version.randomIV {
-      self.crypter?.resetIV(self.metaInfo.vector)
+      self.crypter?.resetIV(self.metaInfo.rawVector)
     }
     if !self.file.isFileValid {
       Log.error("file [\(self.path)] not valid")
@@ -218,7 +218,7 @@ extension StoreState {
     self.dicCrypt.removeAll()
     // A read-only store cannot be sure it has a random IV.
     let hasRandomIV = self.metaInfo.version >= MetaInfo.Version.randomIV
-    self.crypter?.resetIV(hasRandomIV ? self.metaInfo.vector : nil)
+    self.crypter?.resetIV(hasRandomIV ? self.metaInfo.rawVector : nil)
     self.output = nil
     if !keepSpace {
       self.file.clearMemoryCache()

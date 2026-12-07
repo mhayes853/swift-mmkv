@@ -450,7 +450,7 @@ extension StoreState {
     case .plain: encrypter = nil
     case .new(let crypter): encrypter = crypter
     }
-    let newIV = encrypter != nil ? AESCryptor.randomIV() : nil
+    let newIV = encrypter != nil ? AESCryptor.randomIVBytes() : nil
     encrypter?.resetIV(newIV)
     self.output = OutputState(position: 0, size: self.file.size - fixed32Size)
     if let decrypter = self.crypter {
@@ -558,7 +558,7 @@ extension StoreState {
   mutating func writeActualSize(
     _ size: Int,
     crcDigest: UInt32,
-    iv: [UInt8]?,
+    iv: InlineBytes16?,
     increaseSequence: Bool
   ) {
     if self.isReadOnly {
@@ -578,7 +578,7 @@ extension StoreState {
       needsFullWrite = true
     }
     if let iv {
-      self.metaInfo.vector = iv
+      self.metaInfo.rawVector = iv
       if self.metaInfo.version < MetaInfo.Version.randomIV {
         self.metaInfo.version = MetaInfo.Version.randomIV
       }
@@ -615,7 +615,7 @@ extension StoreState {
   }
 
   /// Computes the checksum of the whole data, then records it with the size.
-  private mutating func recalculateCRCDigest(iv: [UInt8]?, increaseSequence: Bool) {
+  private mutating func recalculateCRCDigest(iv: InlineBytes16?, increaseSequence: Bool) {
     guard let memory = self.file.memory else { return }
     self.crcDigest = CRC32.checksum(
       0,
@@ -694,7 +694,7 @@ extension StoreState {
       return
     }
     // An encrypted store starts a new stream.
-    let newIV = self.crypter != nil ? AESCryptor.randomIV() : nil
+    let newIV = self.crypter != nil ? AESCryptor.randomIVBytes() : nil
     self.crypter?.resetIV(newIV)
     // The metadata says the store is empty before the file shrinks. The C++ core shrinks first,
     // and a process that stops in between leaves metadata describing data that is gone.

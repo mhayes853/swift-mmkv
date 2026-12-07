@@ -1,3 +1,95 @@
+/// Sixteen inline bytes for an AES IV, stored without a heap allocation.
+package struct InlineBytes16: Equatable, Sendable {
+  package var storage: (UInt64, UInt64) = (0, 0)
+
+  package init() {}
+
+  package init(storage: (UInt64, UInt64)) {
+    self.storage = storage
+  }
+
+  package init(reading memory: UnsafeRawPointer) {
+    withUnsafeMutableBytes(of: &self.storage) {
+      $0.copyMemory(from: UnsafeRawBufferPointer(start: memory, count: 16))
+    }
+  }
+
+  package init(_ bytes: [UInt8]) {
+    let count = min(bytes.count, 16)
+    if count > 0 {
+      bytes.withUnsafeBytes { source in
+        withUnsafeMutableBytes(of: &self.storage) { dest in
+          dest.copyMemory(from: UnsafeRawBufferPointer(start: source.baseAddress!, count: count))
+        }
+      }
+    }
+  }
+
+  package var bytes: [UInt8] {
+    withUnsafeBytes(of: self.storage) { Array($0) }
+  }
+
+  package func write(to memory: UnsafeMutableRawPointer) {
+    withUnsafeBytes(of: self.storage) {
+      memory.copyMemory(from: $0.baseAddress!, byteCount: 16)
+    }
+  }
+
+  package static func == (lhs: InlineBytes16, rhs: InlineBytes16) -> Bool {
+    lhs.storage == rhs.storage
+  }
+}
+
+/// Sixty-four inline bytes for `MetaInfo`'s sixteen reserved 32-bit words, stored without a heap
+/// allocation.
+package struct InlineReserved64: Equatable, Sendable {
+  var storage: (UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64) = (
+    0, 0, 0, 0, 0, 0, 0, 0
+  )
+
+  init() {}
+
+  init(reading memory: UnsafeRawPointer) {
+    withUnsafeMutableBytes(of: &self.storage) {
+      $0.copyMemory(from: UnsafeRawBufferPointer(start: memory, count: 64))
+    }
+  }
+
+  init(_ words: [UInt32]) {
+    let count = min(words.count, 16)
+    withUnsafeMutableBytes(of: &self.storage) { dest in
+      for index in 0..<count {
+        dest.storeBytes(
+          of: words[index].littleEndian,
+          toByteOffset: index * 4,
+          as: UInt32.self
+        )
+      }
+    }
+  }
+
+  var words: [UInt32] {
+    withUnsafeBytes(of: self.storage) { buffer in
+      (0..<16).map {
+        UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: $0 * 4, as: UInt32.self))
+      }
+    }
+  }
+
+  func write(to memory: UnsafeMutableRawPointer) {
+    withUnsafeBytes(of: self.storage) {
+      memory.copyMemory(from: $0.baseAddress!, byteCount: 64)
+    }
+  }
+
+  package static func == (lhs: InlineReserved64, rhs: InlineReserved64) -> Bool {
+    lhs.storage.0 == rhs.storage.0 && lhs.storage.1 == rhs.storage.1
+      && lhs.storage.2 == rhs.storage.2 && lhs.storage.3 == rhs.storage.3
+      && lhs.storage.4 == rhs.storage.4 && lhs.storage.5 == rhs.storage.5
+      && lhs.storage.6 == rhs.storage.6 && lhs.storage.7 == rhs.storage.7
+  }
+}
+
 /// The contents of a store's `.crc` file, MMKV's `MMKVMetaInfo`, which the C++ core copies to and
 /// from the file with `memcpy`. The layout is therefore the C struct's on a little-endian 64-bit
 /// platform: 112 bytes, with the flags aligned to offset 104.
@@ -27,14 +119,24 @@ package struct MetaInfo: Equatable, Sendable {
   package var version: UInt32 = Version.sequence
   /// How many full write-backs there have been.
   package var sequence: UInt32 = 0
+  /// The IV of an encrypted store, kept inline.
+  package var rawVector = InlineBytes16()
   /// The IV of an encrypted store.
-  package var vector: [UInt8] = [UInt8](repeating: 0, count: 16)
+  package var vector: [UInt8] {
+    get { self.rawVector.bytes }
+    set { self.rawVector = InlineBytes16(newValue) }
+  }
   package var actualSize: UInt32 = 0
   /// The size and checksum as of the last full write-back, which a damaged file falls back to.
   package var lastActualSize: UInt32 = 0
   package var lastCRCDigest: UInt32 = 0
+  /// Sixteen reserved words that MMKV never sets but copies back unchanged, kept inline.
+  var rawReserved = InlineReserved64()
   /// Sixteen reserved words that MMKV never sets but copies back unchanged.
-  package var reserved: [UInt32] = [UInt32](repeating: 0, count: 16)
+  package var reserved: [UInt32] {
+    get { self.rawReserved.words }
+    set { self.rawReserved = InlineReserved64(newValue) }
+  }
   package var flags: UInt64 = 0
 
   package init() {}
@@ -45,11 +147,11 @@ package struct MetaInfo: Equatable, Sendable {
     self.crcDigest = word(0)
     self.version = word(4)
     self.sequence = word(8)
-    self.vector = Array(UnsafeRawBufferPointer(start: memory + 12, count: 16))
+    self.rawVector = InlineBytes16(reading: memory + 12)
     self.actualSize = word(28)
     self.lastActualSize = word(32)
     self.lastCRCDigest = word(36)
-    self.reserved = (0..<16).map { word(40 + $0 * 4) }
+    self.rawReserved = InlineReserved64(reading: memory + 40)
     self.flags = UInt64(littleEndian: memory.loadUnaligned(fromByteOffset: 104, as: UInt64.self))
   }
 
@@ -86,12 +188,10 @@ package struct MetaInfo: Equatable, Sendable {
       memory.storeBytes(of: value.littleEndian, toByteOffset: offset, as: UInt32.self)
     }
     store(self.version, 4)
-    self.vector.withUnsafeBytes { (memory + 12).copyMemory(from: $0.baseAddress!, byteCount: 16) }
+    self.rawVector.write(to: memory + 12)
     store(self.lastActualSize, 32)
     store(self.lastCRCDigest, 36)
-    for (index, word) in self.reserved.enumerated() {
-      store(word, 40 + index * 4)
-    }
+    self.rawReserved.write(to: memory + 40)
     memory.storeBytes(of: self.flags.littleEndian, toByteOffset: 104, as: UInt64.self)
     store(self.actualSize, 28)
     store(self.crcDigest, 0)
