@@ -78,7 +78,14 @@ test('raw swiftmmkv_store_with_exclusive_lock catches and rethrows JS exceptions
   }
 });
 
-test('loadNodeBackend refuses to load a library with mismatched ABI version', () => {
+test('loadNodeBackend refuses to load a library with mismatched ABI version', (t) => {
+  const cc = process.env.CC || (process.platform === 'darwin' ? 'clang' : 'cc');
+  try {
+    execFileSync(cc, ['--version'], { stdio: 'ignore' });
+  } catch {
+    t.skip(`No C compiler (${cc}) available in this runtime-only environment`);
+    return;
+  }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swiftmmkv-abi-'));
   try {
     const cFile = path.join(tmpDir, 'bad_abi.c');
@@ -90,7 +97,6 @@ test('loadNodeBackend refuses to load a library with mismatched ABI version', ()
       cFile,
       '#include <stdint.h>\nuint32_t swiftmmkv_abi_version(void) { return 999999U; }\n',
     );
-    const cc = process.env.CC || (process.platform === 'darwin' ? 'clang' : 'cc');
     const flags =
       process.platform === 'darwin'
         ? ['-dynamiclib', cFile, '-o', libFile]

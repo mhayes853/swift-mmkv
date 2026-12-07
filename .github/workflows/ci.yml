@@ -147,3 +147,135 @@ jobs:
           swift-build-flags: --traits Sharing,Logging,UUIDV7,Tagged,Foundation
           build-tests: false
           run-tests: false
+
+  typescript-linux:
+    name: TypeScript (Linux)
+    runs-on: ubuntu-latest
+    container: swift:6.3.3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends zlib1g-dev binutils g++
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: typescript/package-lock.json
+
+      - name: Name the directory the two languages share stores in
+        run: echo "SWIFTMMKV_INTEROP_DIRECTORY=$RUNNER_TEMP/swiftmmkv-interop" >> "$GITHUB_ENV"
+
+      - name: Write stores from Swift for TypeScript to read
+        run: swift test --filter BindingInteropTests
+
+      - name: Install TypeScript workspace dependencies
+        working-directory: typescript
+        run: npm ci
+
+      - name: Build, typecheck, and test TypeScript packages
+        working-directory: typescript
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          npm run build
+          npm run typecheck
+          npm test
+
+      - name: Read the stores TypeScript wrote from Swift
+        env:
+          SWIFTMMKV_INTEROP_BINDING_STORES: written-by-typescript
+        run: swift test --filter BindingInteropTests
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-swiftmmkv-linux
+          path: |
+            typescript/packages/node-swiftmmkv/lib/libswiftmmkv.so
+            typescript/packages/node-swiftmmkv/lib/swiftmmkv.h
+            typescript/packages/node-swiftmmkv/native/build/swiftmmkv.node
+          if-no-files-found: error
+
+  # Verify the built node-swiftmmkv library and addon on a machine without Swift installed.
+  typescript-linux-no-swift:
+    name: TypeScript (Linux without Swift)
+    needs: typescript-linux
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install minimal runtime dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends curl ca-certificates zlib1g libstdc++6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: typescript/package-lock.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: node-swiftmmkv-linux
+          path: typescript/packages/node-swiftmmkv
+
+      - name: Install workspace dependencies and run prebuilt tests
+        working-directory: typescript
+        run: |
+          npm ci
+          npm run build --workspace=swiftmmkv-core
+          npm run test:prebuilt --workspace=node-swiftmmkv
+
+  typescript-macos:
+    name: TypeScript (macOS)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: typescript/package-lock.json
+
+      - name: Name the directory the two languages share stores in
+        run: echo "SWIFTMMKV_INTEROP_DIRECTORY=$RUNNER_TEMP/swiftmmkv-interop" >> "$GITHUB_ENV"
+
+      - name: Write stores from Swift for TypeScript to read
+        run: swift test --filter BindingInteropTests
+
+      - name: Install TypeScript workspace dependencies
+        working-directory: typescript
+        run: npm ci
+
+      - name: Build, typecheck, and test TypeScript packages
+        working-directory: typescript
+        run: |
+          npm run build
+          npm run typecheck
+          npm test
+
+      # macOS provides the Swift runtime; the library must depend only on system libraries.
+      - name: Check libswiftmmkv.dylib needs nothing outside system libraries
+        run: |
+          library=typescript/packages/node-swiftmmkv/lib/libswiftmmkv.dylib
+          otool -L "$library"
+          if otool -L "$library" | tail -n +3 | grep -v -E '^[[:space:]]*/(usr/lib|System)/'; then
+            echo "The library needs a library that macOS does not provide." >&2
+            exit 1
+          fi
+
+      - name: Read the stores TypeScript wrote from Swift
+        env:
+          SWIFTMMKV_INTEROP_BINDING_STORES: written-by-typescript
+        run: swift test --filter BindingInteropTests
