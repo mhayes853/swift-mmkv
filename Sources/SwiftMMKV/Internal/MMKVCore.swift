@@ -7,7 +7,7 @@
 ///
 /// It is a class so that a value reader or writer can refer to it without copying the engine.
 final class MMKVCore: Sendable {
-  let engine: any MMKVEngine
+  let engine: EngineHandle
   let state: MMKVStoreState
   private let defaultExpiry: MMKVExpiry
 
@@ -18,10 +18,10 @@ final class MMKVCore: Sendable {
     }
     LogSink.prepare()
     let opened = try MMKVStorage(path: configuration.directory.path)
-      .opening(id: configuration.id) { () throws(MMKVError) -> any MMKVEngine in
+      .opening(id: configuration.id) { () throws(MMKVError) -> EngineHandle in
         switch configuration.engine {
-        case .cxx: try CxxEngine(configuration)
-        case .swift: try SwiftEngine(configuration)
+        case .cxx: .cxx(try CxxEngine(configuration))
+        case .swift: .swift(try SwiftEngine(configuration))
         }
       } state: {
         MMKVStoreState.shared(
@@ -46,8 +46,9 @@ final class MMKVCore: Sendable {
   /// Runs an operation on the store's instance, unless the store is suspended or closed.
   ///
   /// - Returns: `nil`, without running `body`, if the store is suspended or closed.
+  @inline(__always)
   private func perform<R, E: Error>(
-    _ body: (any MMKVEngine) throws(E) -> R
+    _ body: (EngineHandle) throws(E) -> R
   ) throws(E) -> R? {
     guard let pass = self.state.gate.enter() else { return nil }
     defer { self.state.gate.leave(pass) }
@@ -55,8 +56,9 @@ final class MMKVCore: Sendable {
   }
 
   /// As ``perform(_:)``, for a `body` that runs the caller's code.
+  @inline(__always)
   private func performScope<R, E: Error>(
-    _ body: (any MMKVEngine) throws(E) -> R
+    _ body: (EngineHandle) throws(E) -> R
   ) throws(E) -> R? {
     guard self.state.gate.enterScope() else { return nil }
     defer { self.state.gate.leaveScope() }
@@ -67,24 +69,28 @@ final class MMKVCore: Sendable {
   ///
   /// - Returns: The result of `body`, or `nil`, as for a key with no value, if the store is
   ///   suspended or closed.
-  func read<R, E: Error>(_ body: (any MMKVEngine) throws(E) -> R?) throws(E) -> R? {
+  @inline(__always)
+  func read<R, E: Error>(_ body: (EngineHandle) throws(E) -> R?) throws(E) -> R? {
     try self.perform(body) ?? nil
   }
 
   /// As ``read(_:)``, for a `body` that runs the caller's code.
-  func readScope<R, E: Error>(_ body: (any MMKVEngine) throws(E) -> R?) throws(E) -> R? {
+  @inline(__always)
+  func readScope<R, E: Error>(_ body: (EngineHandle) throws(E) -> R?) throws(E) -> R? {
     try self.performScope(body) ?? nil
   }
 
   /// Runs a write on the store's instance.
   ///
   /// - Returns: The result of `body`, or `false` if the store is suspended or closed.
-  func write(_ body: (any MMKVEngine) -> Bool) -> Bool {
+  @inline(__always)
+  func write(_ body: (EngineHandle) -> Bool) -> Bool {
     self.perform(body) ?? false
   }
 
   /// Tells listeners about anything the engine noticed while it held its locks, and then about
   /// the write to `key` if the operation made one. Called once an operation has returned.
+  @inline(__always)
   func operationDidFinish(writingTo key: String? = nil) {
     self.state.deliverChanges(afterWritingTo: key)
   }

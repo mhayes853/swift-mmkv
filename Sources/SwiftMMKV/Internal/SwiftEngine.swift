@@ -32,13 +32,18 @@ struct SwiftEngine: MMKVEngine {
         throw MMKVErrors.openFailed(id: configuration.id, directory: configuration.directory)
       }
     }
-    let instance = self.instance
-    store.setContentChangedHandler { change in
+  }
+
+  /// Wires the store's external-change callback directly to `state`, skipping the global
+  /// `MMKVStoreState` lookup on every reload and taking no lock when no listeners are registered.
+  func attachExternalChangeState(_ state: MMKVStoreState) {
+    self.store.setContentChangedHandler { [weak state] change in
+      guard let state, state.hasListenersFast else { return }
       switch change {
       case .keys(let keys):
-        MMKVStoreState.markExternalChange(instance: instance, .externalKeys(keys))
+        state.markExternalChange(.externalKeys(keys))
       case .unknown:
-        MMKVStoreState.markExternalChange(instance: instance, .wholeStore(.externalChange))
+        state.markExternalChange(.wholeStore(.externalChange))
       }
     }
   }

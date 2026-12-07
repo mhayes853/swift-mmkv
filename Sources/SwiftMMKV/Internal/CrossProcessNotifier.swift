@@ -116,20 +116,80 @@ final class CrossProcessNotifier: Sendable {
       return MMKVSubscription { [token] in _ = notify_cancel(token) }
     }
   #elseif os(Linux) || os(Android)
+    private static let coalesceWindowNanos: UInt64 = 1_000_000  // 1 ms
+
+    private struct State: Sendable {
+      var lastPostNanos: UInt64 = 0
+      var trailingScheduled = false
+      var isClosed = false
+    }
+
     private let metaFilePath: String
+    /// Pre-encoded NUL-terminated UTF-8 path so `utimensat` never bridges or allocates a C string.
+    private let metaFilePathCString: [CChar]
+    private let state = Lock(State())
 
     init(metaFilePath: String) {
       self.metaFilePath = metaFilePath
+      self.metaFilePathCString = Array(metaFilePath.utf8CString)
+    }
+
+    private func touchMetaFile() {
+      // Updating the `.crc` file's timestamps emits `IN_ATTRIB` to every inotify watcher on its
+      // inode without altering file contents or taking any lock.
+      self.metaFilePathCString.withUnsafeBufferPointer { path in
+        _ = utimensat(Int32(AT_FDCWD), path.baseAddress, nil, 0)
+      }
     }
 
     func post() {
-      // Updating the `.crc` file's timestamps emits `IN_ATTRIB` to every inotify watcher on its
-      // inode without altering file contents or taking any lock. The kernel coalesces identical
-      // unread events per watch descriptor automatically.
-      _ = utimensat(Int32(AT_FDCWD), self.metaFilePath, nil, 0)
+      let now = MonotonicInstant.now().nanoseconds
+      enum Action {
+        case postNow
+        case scheduleTrailing(MonotonicInstant)
+        case none
+      }
+      let action: Action = self.state.withLock { state in
+        guard !state.isClosed else { return .none }
+        let elapsed =
+          now >= state.lastPostNanos ? now - state.lastPostNanos : Self.coalesceWindowNanos
+        if state.lastPostNanos == 0 || elapsed >= Self.coalesceWindowNanos {
+          state.lastPostNanos = now
+          state.trailingScheduled = false
+          return .postNow
+        }
+        guard !state.trailingScheduled else { return .none }
+        state.trailingScheduled = true
+        return .scheduleTrailing(
+          MonotonicInstant(nanoseconds: state.lastPostNanos &+ Self.coalesceWindowNanos)
+        )
+      }
+      switch action {
+      case .postNow:
+        self.touchMetaFile()
+      case .scheduleTrailing(let deadline):
+        NotificationFlusher.shared.schedule(at: deadline) { [weak self] in
+          self?.flush()
+        }
+      case .none:
+        break
+      }
     }
 
-    func flush(closing: Bool = false) {}
+    func flush(closing: Bool = false) {
+      let shouldPost = self.state.withLock { state in
+        if closing { state.isClosed = true }
+        guard state.trailingScheduled else { return false }
+        state.trailingScheduled = false
+        if !closing {
+          state.lastPostNanos = MonotonicInstant.now().nanoseconds
+        }
+        return true
+      }
+      if shouldPost {
+        self.touchMetaFile()
+      }
+    }
 
     func subscribe(_ onNotification: @escaping @Sendable () -> Void) -> MMKVSubscription? {
       InotifyWatcher.shared.add(path: self.metaFilePath, onEvent: onNotification)
@@ -143,6 +203,66 @@ final class CrossProcessNotifier: Sendable {
 }
 
 #if os(Linux) || os(Android)
+  /// One shared background thread that runs coalesced trailing `utimensat` flushes for
+  /// ``CrossProcessNotifier`` on Linux and Android, sleeping with zero CPU while idle.
+  private final class NotificationFlusher: Sendable {
+    static let shared = NotificationFlusher()
+
+    private struct Pending: Sendable {
+      let deadline: MonotonicInstant
+      let action: @Sendable () -> Void
+    }
+
+    private struct State: Sendable {
+      var pending = [Pending]()
+      var hasStartedThread = false
+    }
+
+    private let state = ConditionLock(State())
+
+    private init() {}
+
+    func schedule(at deadline: MonotonicInstant, _ action: @escaping @Sendable () -> Void) {
+      self.state.withLock { state, condition in
+        state.pending.append(Pending(deadline: deadline, action: action))
+        if !state.hasStartedThread {
+          state.hasStartedThread = startDetachedThread { self.runLoop() }
+        }
+        condition.signal()
+      }
+    }
+
+    private func runLoop() {
+      while true {
+        let due: [@Sendable () -> Void] = self.state.withLock { state, condition in
+          while state.pending.isEmpty {
+            condition.wait()
+          }
+          let now = MonotonicInstant.now()
+          var due = [@Sendable () -> Void]()
+          var remaining = [Pending]()
+          var earliest = MonotonicInstant.distantFuture
+          for item in state.pending {
+            if item.deadline <= now {
+              due.append(item.action)
+            } else {
+              remaining.append(item)
+              if item.deadline < earliest {
+                earliest = item.deadline
+              }
+            }
+          }
+          state.pending = remaining
+          if due.isEmpty {
+            condition.wait(until: earliest, now: now)
+          }
+          return due
+        }
+        for action in due { action() }
+      }
+    }
+  }
+
   /// One shared lazy `inotify` reader thread for every subscribed multi-process store on Linux
   /// and Android.
   ///
@@ -229,7 +349,8 @@ final class CrossProcessNotifier: Sendable {
           }
           if bytesRead == 0 { break }
 
-          var triggeredWDs = Set<Int32>()
+          var firstWD: Int32 = -1
+          var extraWDs: Set<Int32>?
           var overflowed = false
           var offset = 0
           while offset + headerSize <= bytesRead {
@@ -241,16 +362,33 @@ final class CrossProcessNotifier: Sendable {
             if event.mask & UInt32(IN_Q_OVERFLOW) != 0 {
               overflowed = true
             } else if event.mask & Self.watchMask != 0 {
-              triggeredWDs.insert(event.wd)
+              if firstWD == -1 {
+                firstWD = event.wd
+              } else if event.wd != firstWD {
+                if extraWDs == nil {
+                  extraWDs = [event.wd]
+                } else {
+                  extraWDs!.insert(event.wd)
+                }
+              }
             }
           }
 
-          guard overflowed || !triggeredWDs.isEmpty else { continue }
+          guard overflowed || firstWD != -1 else { continue }
           let handlers: [@Sendable () -> Void] = self.state.withLock { state in
             if overflowed {
               return state.handlersByWD.values.flatMap(\.values)
             }
-            return triggeredWDs.compactMap { state.handlersByWD[$0]?.values }.flatMap { $0 }
+            guard let extraWDs else {
+              return state.handlersByWD[firstWD].map { Array($0.values) } ?? []
+            }
+            var result = state.handlersByWD[firstWD].map { Array($0.values) } ?? []
+            for wd in extraWDs {
+              if let map = state.handlersByWD[wd] {
+                result.append(contentsOf: map.values)
+              }
+            }
+            return result
           }
           for handler in handlers { handler() }
         }

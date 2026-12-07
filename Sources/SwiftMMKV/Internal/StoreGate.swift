@@ -36,13 +36,14 @@ final class StoreGate: @unchecked Sendable {
     case inside
   }
 
-  /// The operations under way that were counted.
-  private let underWay: UnsafeMutablePointer<Int64>
-  /// Not zero while the gate is suspended, and once it is closed.
-  private let isTurningAway: UnsafeMutablePointer<Int64>
-  /// Not zero while the gate has an activity, so that an operation only takes the mutex to
-  /// look for one when there is one.
-  private let hasActivity: UnsafeMutablePointer<Int64>
+  private static let turningAwayBit: Int64 = 1 << 0
+  private static let hasActivityBit: Int64 = 1 << 1
+
+  /// Contiguous atomic counters: `[0]` = operations under way, `[1]` = flags (`turningAwayBit` |
+  /// `hasActivityBit`). Combining the flags lets `enter()` check both in one atomic load.
+  private let counters: UnsafeMutablePointer<Int64>
+  private var underWay: UnsafeMutablePointer<Int64> { self.counters }
+  private var flags: UnsafeMutablePointer<Int64> { self.counters + 1 }
   private let mutex: UnsafeMutablePointer<pthread_mutex_t>
   private let didChange: UnsafeMutablePointer<pthread_cond_t>
   // Guarded by the mutex.
@@ -55,14 +56,10 @@ final class StoreGate: @unchecked Sendable {
   private var activity: ExpiringActivity?
 
   init() {
-    self.underWay = .allocate(capacity: 1)
-    self.isTurningAway = .allocate(capacity: 1)
-    self.hasActivity = .allocate(capacity: 1)
+    self.counters = .allocate(capacity: 2)
+    self.counters.initialize(repeating: 0, count: 2)
     self.mutex = .allocate(capacity: 1)
     self.didChange = .allocate(capacity: 1)
-    self.underWay.initialize(to: 0)
-    self.isTurningAway.initialize(to: 0)
-    self.hasActivity.initialize(to: 0)
     pthread_mutex_init(self.mutex, nil)
     pthread_cond_init(self.didChange, nil)
   }
@@ -72,9 +69,15 @@ final class StoreGate: @unchecked Sendable {
     pthread_mutex_destroy(self.mutex)
     self.didChange.deallocate()
     self.mutex.deallocate()
-    self.hasActivity.deallocate()
-    self.isTurningAway.deallocate()
-    self.underWay.deallocate()
+    self.counters.deallocate()
+  }
+
+  /// Updates the atomic flags word from the mutex-protected state. Called with `mutex` held.
+  private func updateFlagsLocked() {
+    var value: Int64 = 0
+    if self.hasSuspended || self.hasClosed { value |= Self.turningAwayBit }
+    if self.activity != nil { value |= Self.hasActivityBit }
+    mmkv_atomic_store(self.flags, value)
   }
 
   /// Whether the gate is suspended. A closed gate is not: it cannot be resumed.
@@ -95,7 +98,7 @@ final class StoreGate: @unchecked Sendable {
     pthread_mutex_lock(self.mutex)
     defer { pthread_mutex_unlock(self.mutex) }
     self.activity = activity
-    mmkv_atomic_store(self.hasActivity, activity == nil ? 0 : 1)
+    self.updateFlagsLocked()
   }
 
   /// Stops running operations inside `activity`, unless the gate has another activity by now.
@@ -107,7 +110,7 @@ final class StoreGate: @unchecked Sendable {
     defer { pthread_mutex_unlock(self.mutex) }
     guard self.activity === activity else { return false }
     self.activity = nil
-    mmkv_atomic_store(self.hasActivity, 0)
+    self.updateFlagsLocked()
     return true
   }
 
@@ -119,12 +122,21 @@ final class StoreGate: @unchecked Sendable {
   ///
   /// - Returns: `nil` if the operation is turned away. Otherwise it may go ahead, and must hand
   ///   what is returned to ``leave(_:)`` when done.
+  @inline(__always)
   func enter() -> Pass? {
     // Counted before looking, so that a suspension or a closure that has not seen this
     // operation is seen by it.
     mmkv_atomic_add(self.underWay, 1)
-    guard mmkv_atomic_load(self.isTurningAway) != 0 else {
-      guard mmkv_atomic_load(self.hasActivity) != 0 else { return .counted }
+    let flags = mmkv_atomic_load(self.flags)
+    if flags == 0 {
+      return .counted
+    }
+    return self.enterSlow(flags: flags)
+  }
+
+  @inline(never)
+  private func enterSlow(flags: Int64) -> Pass? {
+    if flags & Self.turningAwayBit == 0 {
       // The activity a scope of this thread joined already covers the operation.
       return ThreadGateScopes.current.isInside(self) ? .counted : self.joinActivity()
     }
@@ -166,11 +178,12 @@ final class StoreGate: @unchecked Sendable {
     }
     // A thread's scopes are counted once, by the outermost.
     mmkv_atomic_add(self.underWay, 1)
-    guard mmkv_atomic_load(self.isTurningAway) == 0 else {
+    let flags = mmkv_atomic_load(self.flags)
+    guard flags & Self.turningAwayBit == 0 else {
       self.uncount()
       return false
     }
-    guard let pass = mmkv_atomic_load(self.hasActivity) != 0 ? self.joinActivity() : .counted else {
+    guard let pass = flags & Self.hasActivityBit != 0 ? self.joinActivity() : .counted else {
       return false
     }
     scopes.enter(self, pass: pass, isHeldAcrossCalls: isHeldAcrossCalls)
@@ -178,18 +191,26 @@ final class StoreGate: @unchecked Sendable {
   }
 
   /// Ends an operation that ``enter()`` let through.
+  @inline(__always)
   func leave(_ pass: Pass) {
-    let activity: ExpiringActivity?
-    switch pass {
-    case .inside: return
-    case .counted: activity = nil
-    case .joined(let joined): activity = joined
+    if case .counted = pass {
+      mmkv_atomic_add(self.underWay, -1)
+      if mmkv_atomic_load(self.flags) & Self.turningAwayBit != 0 {
+        self.didUncount()
+      }
+      return
     }
+    self.leaveSlow(pass)
+  }
+
+  @inline(never)
+  private func leaveSlow(_ pass: Pass) {
+    guard case .joined(let activity) = pass else { return }
     mmkv_atomic_add(self.underWay, -1)
-    if mmkv_atomic_load(self.isTurningAway) != 0 {
+    if mmkv_atomic_load(self.flags) & Self.turningAwayBit != 0 {
       self.didUncount()
     }
-    activity?.leave()
+    activity.leave()
   }
 
   /// Ends a scope that ``enterScope(isHeldAcrossCalls:)`` let through, with the same argument.
@@ -227,7 +248,7 @@ final class StoreGate: @unchecked Sendable {
     defer { pthread_mutex_unlock(self.mutex) }
     guard !self.hasClosed else { return }
     self.hasSuspended = true
-    mmkv_atomic_store(self.isTurningAway, 1)
+    self.updateFlagsLocked()
     self.waitForOtherThreads()
   }
 
@@ -239,7 +260,7 @@ final class StoreGate: @unchecked Sendable {
     defer { pthread_mutex_unlock(self.mutex) }
     guard !self.hasClosed, self.hasSuspended else { return false }
     self.hasSuspended = false
-    mmkv_atomic_store(self.isTurningAway, 0)
+    self.updateFlagsLocked()
     return true
   }
 
@@ -257,7 +278,7 @@ final class StoreGate: @unchecked Sendable {
     if didClose {
       self.hasClosed = true
       self.free = free
-      mmkv_atomic_store(self.isTurningAway, 1)
+      self.updateFlagsLocked()
     }
     self.waitForOtherThreads()
     let free = self.takeFreeIfEmpty()

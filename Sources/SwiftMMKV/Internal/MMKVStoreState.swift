@@ -1,11 +1,18 @@
+import CSwiftMMKVCore
+
 /// The listeners and pending notifications of one underlying MMKV instance.
 ///
 /// An engine hands back the same instance for every open of a directory and identifier, so this
 /// is shared by every ``MMKVStore`` over that instance.
-final class MMKVStoreState: Sendable {
+final class MMKVStoreState: @unchecked Sendable {
   /// Called with one batch of changes. Changes that are held back while the store is locked
   /// arrive once it is unlocked.
   typealias Listener = @Sendable (MMKVStore.ChangeBatch.Kind) -> Void
+
+  private static let hasListenersBit: Int64 = 1 << 0
+  private static let hasPendingBit: Int64 = 1 << 1
+  private static let isDeferredBit: Int64 = 1 << 2
+  private static let hasPendingExternalPostBit: Int64 = 1 << 3
 
   private struct Registrations: Sendable {
     var nextIdentifier: UInt64 = 0
@@ -21,6 +28,15 @@ final class MMKVStoreState: Sendable {
     /// Whether a local write occurred while changes were deferred and still needs a
     /// cross-process push notification once unlocked.
     var hasPendingExternalPost = false
+
+    var activeFlags: Int64 {
+      var flags: Int64 = 0
+      if !self.listeners.isEmpty { flags |= MMKVStoreState.hasListenersBit }
+      if !self.pending.isEmpty { flags |= MMKVStoreState.hasPendingBit }
+      if self.deferralDepth > 0 { flags |= MMKVStoreState.isDeferredBit }
+      if self.hasPendingExternalPost { flags |= MMKVStoreState.hasPendingExternalPostBit }
+      return flags
+    }
 
     mutating func recordExternalPost(if isLocalWrite: Bool) -> Bool {
       guard self.deferralDepth == 0 else {
@@ -45,6 +61,9 @@ final class MMKVStoreState: Sendable {
   /// them all. A registrar tells observers apart by key path, and not by which store was read.
   let observationRegistrar = _ObservationRegistrar()
   private let registrations = Lock(Registrations())
+  /// Atomic mirror of `Registrations.activeFlags`, updated under `registrations` so that
+  /// operations with no listeners, no deferral, and no pending changes skip the mutex.
+  private let activeFlags: UnsafeMutablePointer<Int64>
 
   private init(
     id: MMKVStore.ID,
@@ -54,7 +73,24 @@ final class MMKVStoreState: Sendable {
     self.id = id
     self.canSuspend = isMultiProcess
     self.externalChanges = externalChanges
+    self.activeFlags = .allocate(capacity: 1)
+    self.activeFlags.initialize(to: 0)
     self.externalChanges?.attach(to: self)
+  }
+
+  deinit {
+    self.activeFlags.deallocate()
+  }
+
+  @inline(__always)
+  private func publishFlags(_ registrations: Registrations) {
+    mmkv_atomic_store(self.activeFlags, registrations.activeFlags)
+  }
+
+  /// Lock-free check for whether any listener is currently registered.
+  @inline(__always)
+  var hasListenersFast: Bool {
+    mmkv_atomic_load(self.activeFlags) & Self.hasListenersBit != 0
   }
 
   var hasListeners: Bool {
@@ -66,6 +102,7 @@ final class MMKVStoreState: Sendable {
       let wasEmpty = registrations.listeners.isEmpty
       defer { registrations.nextIdentifier &+= 1 }
       registrations.listeners[registrations.nextIdentifier] = listener
+      self.publishFlags(registrations)
       return (registrations.nextIdentifier, wasEmpty)
     }
     if becameActive {
@@ -75,6 +112,7 @@ final class MMKVStoreState: Sendable {
       guard let self else { return }
       let becameEmpty = self.registrations.withLock { registrations -> Bool in
         _ = registrations.listeners.removeValue(forKey: identifier)
+        self.publishFlags(registrations)
         return registrations.listeners.isEmpty
       }
       if becameEmpty {
@@ -111,16 +149,21 @@ final class MMKVStoreState: Sendable {
       let shouldPost = registrations.recordExternalPost(if: isLocalWrite)
       guard registrations.deferralDepth == 0 else {
         registrations.pending.add(kind)
+        self.publishFlags(registrations)
         return (.nothing, false)
       }
       guard !registrations.listeners.isEmpty else {
         registrations.pending = ChangeQueue()
+        self.publishFlags(registrations)
         return (.nothing, shouldPost)
       }
-      return (
-        .batches(registrations.pending.removeAll(), then: kind, registrations.listenerList),
-        shouldPost
+      let result: Delivery = .batches(
+        registrations.pending.removeAll(),
+        then: kind,
+        registrations.listenerList
       )
+      self.publishFlags(registrations)
+      return (result, shouldPost)
     }
     if shouldPost {
       self.externalChanges?.postLocalChange()
@@ -132,7 +175,18 @@ final class MMKVStoreState: Sendable {
   /// any exclusive lock is released, even when this store has no local listeners.
   func markLocalFileWrite() {
     guard self.externalChanges?.postsNotifications == true else { return }
-    if self.registrations.withLock({ $0.recordExternalPost(if: true) }) {
+    if mmkv_atomic_load(self.activeFlags) & (Self.isDeferredBit | Self.hasPendingExternalPostBit)
+      == 0
+    {
+      self.externalChanges?.postLocalChange()
+      return
+    }
+    let shouldPost = self.registrations.withLock { registrations -> Bool in
+      let post = registrations.recordExternalPost(if: true)
+      self.publishFlags(registrations)
+      return post
+    }
+    if shouldPost {
       self.externalChanges?.postLocalChange()
     }
   }
@@ -142,6 +196,7 @@ final class MMKVStoreState: Sendable {
     self.registrations.withLock { registrations in
       guard registrations.deferralDepth == 0 else { return }
       registrations.pending = ChangeQueue()
+      self.publishFlags(registrations)
     }
   }
 
@@ -153,6 +208,7 @@ final class MMKVStoreState: Sendable {
         registrations.listeners = [:]
         registrations.pending = ChangeQueue()
         registrations.hasPendingExternalPost = false
+        self.publishFlags(registrations)
       }
       return registrations.listenerList
     }
@@ -164,43 +220,68 @@ final class MMKVStoreState: Sendable {
   /// Records that the engine saw another process change the store's file, as `change`: the
   /// keys if it could tell which, and otherwise a change to any key. Called with the engine's
   /// locks held, so listeners are told later, by ``deliverChanges(afterWritingTo:)``.
-  private func markExternalChange(_ change: MMKVStore.ChangeBatch.Kind) {
+  func markExternalChange(_ change: MMKVStore.ChangeBatch.Kind) {
+    guard self.hasListenersFast else { return }
     self.registrations.withLock { registrations in
       guard !registrations.listeners.isEmpty else { return }
       registrations.pending.add(change)
+      self.publishFlags(registrations)
     }
   }
 
   /// Holds changes back until a matching ``endDeferringChanges()``.
   func beginDeferringChanges() {
-    self.registrations.withLock { $0.deferralDepth += 1 }
+    self.registrations.withLock { registrations in
+      registrations.deferralDepth += 1
+      self.publishFlags(registrations)
+    }
   }
 
   func endDeferringChanges() {
-    self.registrations.withLock { $0.deferralDepth -= 1 }
+    self.registrations.withLock { registrations in
+      registrations.deferralDepth -= 1
+      self.publishFlags(registrations)
+    }
   }
 
   /// Tells listeners about the changes that were held back and about the external changes the
   /// engine noticed during an earlier operation, and then about a write to `key` if one was
   /// made. While changes are being deferred, the write is held back with the rest.
   ///
-  /// When nothing was held back, which is what nearly every write finds, the registrations are
-  /// locked only once, and nothing is allocated unless there are listeners to tell.
+  /// When no listeners are registered, nothing is deferred, and nothing is pending, this returns
+  /// after one atomic load without taking the registrations lock.
+  @inline(__always)
   func deliverChanges(afterWritingTo key: String? = nil) {
+    if mmkv_atomic_load(self.activeFlags) == 0 {
+      if key != nil, let coordinator = self.externalChanges {
+        coordinator.postLocalChange()
+      }
+      return
+    }
+    self.deliverChangesSlow(afterWritingTo: key)
+  }
+
+  @inline(never)
+  private func deliverChangesSlow(afterWritingTo key: String?) {
     let (delivery, shouldPost): (Delivery, Bool) = self.registrations.withLock { registrations in
       let shouldPost = registrations.recordExternalPost(if: key != nil)
       guard registrations.deferralDepth == 0 else {
         if let key { registrations.pending.add(.localKeys([key])) }
+        self.publishFlags(registrations)
         return (.nothing, false)
       }
       guard !registrations.pending.isEmpty else {
+        self.publishFlags(registrations)
         guard let key, !registrations.listeners.isEmpty else { return (.nothing, shouldPost) }
         return (.batches([], then: .localKeys([key]), registrations.listenerList), shouldPost)
       }
-      return (
-        .batches(registrations.pending.removeAll(), then: nil, registrations.listenerList),
-        shouldPost
+      let result: Delivery = .batches(
+        registrations.pending.removeAll(),
+        then: nil,
+        registrations.listenerList
       )
+      self.publishFlags(registrations)
+      return (result, shouldPost)
     }
     if shouldPost {
       self.externalChanges?.postLocalChange()
@@ -261,6 +342,11 @@ extension MMKVStoreState {
         isMultiProcess: isMultiProcess,
         externalChanges: coordinator
       )
+      if let handle = engine as? EngineHandle, case .swift(let swiftEngine) = handle {
+        swiftEngine.attachExternalChangeState(state)
+      } else if let swiftEngine = engine as? SwiftEngine {
+        swiftEngine.attachExternalChangeState(state)
+      }
       states[instance] = state
       return state
     }

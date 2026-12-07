@@ -104,11 +104,11 @@ extension MMKVStorage {
   ///   - state: Returns the state of an engine's instance. It runs before the instance can be
   ///     closed, so that the state it returns is not that of an instance that has been closed.
   /// - Returns: The engine and its state.
-  func opening(
+  func opening<E: MMKVEngine>(
     id: MMKVStore.ID,
-    _ open: () throws(MMKVError) -> any MMKVEngine,
-    state: (any MMKVEngine) -> MMKVStoreState
-  ) throws(MMKVError) -> (engine: any MMKVEngine, state: MMKVStoreState) {
+    _ open: () throws(MMKVError) -> E,
+    state: (E) -> MMKVStoreState
+  ) throws(MMKVError) -> (engine: E, state: MMKVStoreState) {
     try Self.openStores.withLock { openStores throws(MMKVError) in
       let engine = try open()
       let store = OpenStore(id: id, engine: engine.kind, instance: engine.instance)
