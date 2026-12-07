@@ -123,12 +123,20 @@ let cInterfaceTarget: Target = .target(
   dependencies: ["CSwiftMMKV", "SwiftMMKV"]
 )
 
+// Child process helper used by multi-process external-change tests in `SwiftMMKVTests`.
+let testHelperTarget: Target = .executableTarget(
+  name: "SwiftMMKVTestHelper",
+  dependencies: ["SwiftMMKV"],
+  path: "Tests/SwiftMMKVTestHelper"
+)
+
 let testTarget: Target = .testTarget(
   name: "SwiftMMKVTests",
   dependencies: [
     "SwiftMMKV",
     "CSwiftMMKV",
     "SwiftMMKVC",
+    .target(name: "SwiftMMKVTestHelper", condition: .when(platforms: [.macOS, .linux])),
     .target(name: "_SwiftMMKVFoundation", condition: .when(traits: ["Foundation"])),
     .product(name: "Sharing", package: "swift-sharing", condition: .when(traits: ["Sharing"])),
     .product(
@@ -217,6 +225,7 @@ let package = Package(
     libraryTarget,
     cInterfaceHeaderTarget,
     cInterfaceTarget,
+    testHelperTarget,
     testTarget,
     coreTestTarget
   ],
