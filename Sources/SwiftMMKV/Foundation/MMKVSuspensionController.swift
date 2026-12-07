@@ -154,7 +154,13 @@
     private func enterForeground() {
       guard !self.observation.isInvalidated else { return }
       self.removeActivity()
-      self.setActive(true)
+      for store in self.stores {
+        let wasSuspended = store.isSuspended
+        store.resume()
+        if !wasSuspended {
+          store.checkForExternalChangesIfWatching()
+        }
+      }
     }
 
     private nonisolated func removeActivity() {

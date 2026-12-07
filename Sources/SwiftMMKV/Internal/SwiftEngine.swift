@@ -230,6 +230,15 @@ extension SwiftEngine {
     self.store.checkContentChanged()
   }
 
+  var externalChangeMetaFilePath: String? {
+    self.store.isMultiProcess ? self.store.metaFilePath : nil
+  }
+
+  @discardableResult
+  func checkContentChangedIfNeeded(blocking: Bool) -> Bool {
+    self.store.checkContentChangedIfNeeded(blocking: blocking)
+  }
+
   func trackChangedKeys(loading: Bool) {
     self.store.trackChangedKeys(loading: loading)
   }

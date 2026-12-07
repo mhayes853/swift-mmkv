@@ -250,6 +250,12 @@ extension CxxEngine {
     mmkv_check_content_changed(self.handle)
   }
 
+  /// Automatic external change watching is only supported on the Swift engine for now.
+  var externalChangeMetaFilePath: String? { nil }
+
+  @discardableResult
+  func checkContentChangedIfNeeded(blocking: Bool) -> Bool { false }
+
   /// The C++ core says that a store changed, and not what changed.
   func trackChangedKeys(loading: Bool) {}
 
