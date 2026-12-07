@@ -141,7 +141,9 @@ extension MMKVStore {
   public func set(bytes: RawSpan, forKey key: String, expiry: MMKVExpiry? = nil) -> Bool {
     let expiresInSeconds = self.core.expirySeconds(for: expiry)
     return self.write(forKey: key) {
-      self.core.set(bytes: bytes, forKey: key, expiresInSeconds: expiresInSeconds)
+      self.core.write {
+        $0.set(bytes: bytes, forKey: key, expiresInSeconds: expiresInSeconds)
+      }
     }
   }
 
@@ -157,7 +159,9 @@ extension MMKVStore {
     _ body: (RawSpan) throws(E) -> R
   ) throws(E) -> R? {
     defer { self.core.operationDidFinish() }
-    return try self.core.withBytes(forKey: key, body)
+    return try self.core.readScope { (engine) throws(E) -> R? in
+      try engine.withBytes(forKey: key, body)
+    }
   }
 
   /// Stores the raw bytes in `unsafeBytes` under `key`, replacing any existing value.
@@ -215,7 +219,7 @@ extension MMKVStore {
   ///   for, and otherwise `buffer` is left alone.
   public func copyBytes(forKey key: String, into buffer: UnsafeMutableRawBufferPointer) -> Int? {
     defer { self.core.operationDidFinish() }
-    return self.core.copyBytes(forKey: key, into: buffer)
+    return self.core.read { $0.copyBytes(forKey: key, into: buffer) }
   }
 
   /// The number of bytes stored under `key`, without reading them.
@@ -228,10 +232,7 @@ extension MMKVStore {
 
   private func write(forKey key: String, _ body: () -> Bool) -> Bool {
     let didWrite = body()
-    self.core.operationDidFinish()
-    if didWrite {
-      self.core.state.notify(key: key)
-    }
+    self.core.operationDidFinish(writingTo: didWrite ? key : nil)
     return didWrite
   }
 }
@@ -500,19 +501,25 @@ extension MMKVStore {
 // MARK: - Changes
 
 extension MMKVStore {
-  /// Calls `onChange` once for each operation that changes the store's contents, until the
-  /// returned subscription is cancelled or released.
+  /// Calls `onChange` once for each change to the store's contents, until the returned
+  /// subscription is cancelled or released.
   ///
   /// ```swift
   /// let subscription = store.subscribe { batch in
-  ///   if batch.isExternal { print("changed elsewhere") }
-  ///   for key in batch.keys { print("changed:", key) }
+  ///   switch batch.kind {
+  ///   case .localKeys(let keys): print("changed here:", keys)
+  ///   case .externalKeys(let keys): print("changed elsewhere:", keys)
+  ///   case .wholeStore(let reason): print("anything may have changed:", reason.rawValue)
+  ///   }
   /// }
   /// ```
   ///
-  /// An operation is one call, such as ``set(_:forKey:expiry:)`` or ``removeValues(forKeys:)``,
-  /// or everything the body of a ``withExclusiveLock(_:)`` does. So a body that writes three
-  /// keys runs `onChange` once, after all three are written, with a batch of the three.
+  /// Each operation that sets or removes keys gives one ``ChangeBatch/Kind/localKeys(_:)``
+  /// batch. An operation is one call, such as ``set(_:forKey:expiry:)`` or
+  /// ``removeValues(forKeys:)``, or everything the body of a ``withExclusiveLock(_:)`` does. So
+  /// a body that writes three keys runs `onChange` once, after all three are written, with a
+  /// batch of the three. Changes another process made are batches of their own, delivered
+  /// before the batch of the operation that noticed them.
   ///
   /// The listener is shared with every ``MMKVStore`` opened over the same files in this process.
   /// It runs on the thread that made or noticed the change, after the operation has returned,
@@ -523,18 +530,17 @@ extension MMKVStore {
   public func subscribe(
     _ onChange: @escaping @Sendable (ChangeBatch) -> Void
   ) -> MMKVSubscription {
-    self.core.state.subscribe { changes in
-      onChange(ChangeBatch(store: self, keys: changes.keys, isExternal: changes.isExternal))
+    return self.core.subscribe { kind in
+      onChange(ChangeBatch(store: self, kind: kind))
     }
   }
 
-  /// Calls `onChange` once for each operation that may have changed the value of `key`, until
+  /// Calls `onChange` once for each change that may have changed the value of `key`, until
   /// the returned subscription is cancelled or released.
   ///
-  /// That is each operation that sets or removes `key` through this package, and each external
-  /// change that is noticed, since such a change does not say which keys it touched. The
-  /// batch's ``ChangeBatch/keys`` holds `key` alone, or nothing when only an external change
-  /// was noticed. In other respects this behaves like ``subscribe(_:)``.
+  /// That is each batch that sets or removes `key`, here or in another process, which then
+  /// names `key` alone, and each whole-store batch. In other respects this behaves like
+  /// ``subscribe(_:)``.
   ///
   /// - Parameters:
   ///   - key: The key to observe.
@@ -543,10 +549,9 @@ extension MMKVStore {
     forKey key: String,
     _ onChange: @escaping @Sendable (ChangeBatch) -> Void
   ) -> MMKVSubscription {
-    self.core.state.subscribe { changes in
-      let keys = changes.keys.contains(key) ? [key] : []
-      guard !keys.isEmpty || changes.isExternal else { return }
-      onChange(ChangeBatch(store: self, keys: keys, isExternal: changes.isExternal))
+    return self.core.subscribe { kind in
+      guard let kind = kind.narrowed(to: { $0 == key }) else { return }
+      onChange(ChangeBatch(store: self, kind: kind))
     }
   }
 
@@ -559,9 +564,8 @@ extension MMKVStore {
   /// }
   /// ```
   ///
-  /// That is each operation that sets or removes such a key through this package, and each
-  /// external change that is noticed, since such a change does not say which keys it touched.
-  /// The batch's ``ChangeBatch/keys`` holds only the keys at or under `prefix`. An
+  /// That is each batch that sets or removes such a key, here or in another process, which
+  /// then names only the keys at or under `prefix`, and each whole-store batch. An
   /// ``encode(_:intoKeysUnder:removingOtherKeys:expiry:options:)`` that writes three keys runs
   /// `onChange` once, after all three are written, and so does a ``withExclusiveLock(_:)``
   /// whose body writes them one at a time. In other respects this behaves like
@@ -583,10 +587,9 @@ extension MMKVStore {
     _ onChange: @escaping @Sendable (ChangeBatch) -> Void
   ) -> MMKVSubscription {
     let names = KeyNames(separator: separator)
-    return self.core.state.subscribe { changes in
-      let keys = changes.keys.filter { names.isAtOrUnder($0, prefix) }
-      guard !keys.isEmpty || changes.isExternal else { return }
-      onChange(ChangeBatch(store: self, keys: keys, isExternal: changes.isExternal))
+    return self.core.subscribe { kind in
+      guard let kind = kind.narrowed(to: { names.isAtOrUnder($0, prefix) }) else { return }
+      onChange(ChangeBatch(store: self, kind: kind))
     }
   }
 
@@ -602,7 +605,7 @@ extension MMKVStore {
   ///
   /// The value is `nil` when the store has no value for `key`, or when its value is not a
   /// valid `V`. `onChange` may be given the value it was last given: it runs whenever `key` is
-  /// written, and whenever an external change is noticed, since such a change does not say
+  /// written, here or in another process, and for every whole-store change, which does not say
   /// which keys it touched. In other respects this behaves like ``subscribe(_:)``.
   ///
   /// - Parameters:
@@ -661,10 +664,13 @@ extension MMKVStore {
   }
 
   /// Checks whether another process, or another copy of MMKV, changed the store, reloading it
-  /// and telling listeners of an external change if so.
+  /// and telling listeners what changed if so.
   ///
-  /// Reads and writes make the same check, so this is only needed to notice a change while the
-  /// store is otherwise idle. It does nothing for a single-process store.
+  /// Reads and writes make the same check, and multi-process stores on the Swift engine also
+  /// watch for external changes automatically according to
+  /// ``MMKVConfiguration/externalChanges``. Call this when using
+  /// ``MMKVConfiguration/ExternalChanges/manual``, or to force an immediate check without
+  /// waiting for the next poll. It does nothing for a single-process store.
   public func checkForExternalChanges() {
     self.core.checkContentChanged()
     self.core.operationDidFinish()
@@ -723,15 +729,45 @@ extension MMKVStore {
 
   /// Lets the store take its file lock again.
   ///
-  /// Listeners are told of an external change if the store was suspended, because reads were
-  /// turned away in the meantime and another process may have changed the store.
+  /// If the store was suspended, listeners are given a
+  /// ``ChangeBatch/Kind/wholeStore(_:)`` batch for ``ChangeBatch/WholeStoreReason/resumed``,
+  /// because reads were turned away in the meantime and another process may have changed the
+  /// store.
   public func resume() {
     guard self.core.isSuspended else { return }
     let didResume = self.core.state.observationRegistrar
       .withMutation(of: self, keyPath: \.isSuspended) { self.core.resume() }
     if didResume {
-      self.core.state.notifyExternalChange()
+      self.core.state.notifyWholeStore(.resumed)
     }
+  }
+
+  /// Runs each operation that takes the file lock inside `activity` from now on, or directly if
+  /// it is `nil`. Every ``MMKVStore`` over the same files shares it. A single-process store takes
+  /// no file lock, so this does nothing to one.
+  ///
+  /// Setting an activity also pauses automatic metadata polling so idle background polls do not
+  /// keep the app running; clearing it resumes polling.
+  package func setExpiringActivity(_ activity: ExpiringActivity?) {
+    guard self.core.state.canSuspend else { return }
+    self.core.state.externalChanges?.setPollingPaused(activity != nil)
+    self.core.state.gate.setActivity(activity)
+  }
+
+  /// Stops running operations inside `activity`, unless the store has been given another one,
+  /// and resumes automatic metadata polling if `activity` was active.
+  package func removeExpiringActivity(_ activity: ExpiringActivity) {
+    guard self.core.state.gate.removeActivity(activity) else { return }
+    self.core.state.externalChanges?.setPollingPaused(false)
+  }
+
+  /// Checks for external changes immediately if this store watches for them automatically and
+  /// has active listeners.
+  package func checkForExternalChangesIfWatching() {
+    guard let coordinator = self.core.state.externalChanges, self.core.state.hasListeners else {
+      return
+    }
+    coordinator.checkIfChanged(blocking: false)
   }
 }
 
@@ -772,9 +808,9 @@ extension MMKVStore {
   /// Every ``MMKVStore`` over the same files is closed together, including one that is made
   /// while this is waiting. Closing twice has no further effect.
   ///
-  /// Listeners are told once more, of an external change, because every value now reads as
-  /// `nil`. They are told nothing after that, and ``changes`` and the sequences of a key's
-  /// values end.
+  /// Listeners are given one more batch, a ``ChangeBatch/Kind/wholeStore(_:)`` batch for
+  /// ``ChangeBatch/WholeStoreReason/closed``, because every value now reads as `nil`. They are
+  /// told nothing after that, and ``changes`` and the sequences of a key's values end.
   ///
   /// An operation that is under way finishes first, so a value another thread is in the
   /// middle of encoding into several keys is written whole. That holds for the calling thread
@@ -859,7 +895,9 @@ extension MMKVStore {
   /// Blocks until the store's contents are flushed to disk.
   ///
   /// The operating system flushes a memory-mapped file by itself, even if the process crashes,
-  /// so this only matters when the device may lose power.
+  /// so this only matters when the device may lose power. Everything written before a sync
+  /// survives that, whatever is written afterwards. Having the drive write out its cache takes
+  /// milliseconds, so sync after writes that must not be lost rather than after every write.
   public func sync() {
     self.core.sync()
     self.core.operationDidFinish()
@@ -930,7 +968,8 @@ extension MMKVStore {
   /// Replaces the store's contents with those of its copy in `backup`.
   ///
   /// Every ``MMKVStore`` over the same files reads the restored values afterwards, and the
-  /// store's listeners are told of an external change. See
+  /// store's listeners are given a ``ChangeBatch/Kind/wholeStore(_:)`` batch for
+  /// ``ChangeBatch/WholeStoreReason/restoredFromBackup``. See
   /// ``MMKVDirectory/restoreStore(id:from:)``.
   ///
   /// - Returns: Whether `backup` held a copy of the store.

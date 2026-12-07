@@ -1,9 +1,9 @@
 #if Foundation
   import Foundation
-  import SwiftMMKV
+  @_spi(Engines) import SwiftMMKV
   import Testing
 
-  @Suite struct MMKVFoundationTests {
+  @Suite(.requires(.store)) struct MMKVFoundationTests {
     struct Settings: Codable, Equatable {
       var notificationsEnabled: Bool
       var fontSize: Double
@@ -198,8 +198,9 @@
       let directory = MMKVDirectory(url: URL(fileURLWithPath: rootDirectory))
       #expect(directory == MMKVDirectory(path: rootDirectory))
 
-      try MMKVStore(MMKVConfiguration(directory: directory, mode: .singleProcess))
-        .set("value", forKey: "key")
+      var configuration = MMKVConfiguration(directory: directory, mode: .singleProcess)
+      configuration.engine = engineUnderTest
+      try MMKVStore(configuration).set("value", forKey: "key")
       #expect(try makeStore(rootDirectory: rootDirectory)["key", as: String.self] == "value")
     }
 
@@ -427,7 +428,7 @@
       #expect(recorder.all == [[1, 2, 3], nil, nil])
       #expect(throws: DecodingError.self) {
         store.set("not JSON", forKey: "numbers")
-        return try MMKVStore.ChangeBatch(store: store, keys: [])
+        return try MMKVStore.ChangeBatch(store: store, kind: .localKeys([]))
           .decode([Int].self, forKey: "numbers")
       }
       subscription.cancel()

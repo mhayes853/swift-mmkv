@@ -164,6 +164,72 @@ public func swiftmmkv_expiry_at(_ secondsSince1970: Double) -> swiftmmkv_expiry 
   makeExpiry(.at, secondsSince1970)
 }
 
+// MARK: - External Changes
+
+// A `swiftmmkv_external_changes` holds one of the cases below in its top four bits, and a
+// polling interval in nanoseconds in the sixty under them. Zero is `.default`, as the header
+// promises.
+
+private enum ExternalChangesCase: UInt64 {
+  case notificationsOnly = 1
+  case manual = 2
+  case polling = 3
+  case pollingWithNotifications = 4
+}
+
+private let externalChangesPayloadBits: UInt64 = 60
+private let externalChangesMaxNanoseconds: UInt64 = (1 << externalChangesPayloadBits) - 1
+private let externalChangesMinNanoseconds: UInt64 = 1_000_000  // 1 ms
+
+private func makeExternalChanges(
+  _ value: swiftmmkv_external_changes
+) -> MMKVConfiguration.ExternalChanges? {
+  guard value != SWIFTMMKV_EXTERNAL_CHANGES_DEFAULT else { return .default }
+  let tag = value >> externalChangesPayloadBits
+  let payload = value & externalChangesMaxNanoseconds
+  return switch ExternalChangesCase(rawValue: tag) {
+  case .notificationsOnly:
+    payload == 0 ? .notificationsOnly : nil
+  case .manual:
+    payload == 0 ? .manual : nil
+  case .polling, .pollingWithNotifications:
+    payload >= externalChangesMinNanoseconds
+      ? .polling(
+        every: .nanoseconds(Int64(payload)),
+        notifications: tag == ExternalChangesCase.pollingWithNotifications.rawValue
+      ) : nil
+  case nil:
+    nil
+  }
+}
+
+@c @implementation
+public func swiftmmkv_external_changes_notifications_only() -> swiftmmkv_external_changes {
+  ExternalChangesCase.notificationsOnly.rawValue << externalChangesPayloadBits
+}
+
+@c @implementation
+public func swiftmmkv_external_changes_polling(
+  _ intervalSeconds: Double,
+  _ notifications: Bool
+) -> swiftmmkv_external_changes {
+  guard intervalSeconds.isFinite, intervalSeconds > 0 else { return .max }
+  let scaled = intervalSeconds * 1_000_000_000
+  let nanoseconds: UInt64
+  if scaled >= Double(externalChangesMaxNanoseconds) {
+    nanoseconds = externalChangesMaxNanoseconds
+  } else {
+    nanoseconds = max(UInt64(scaled.rounded(.up)), externalChangesMinNanoseconds)
+  }
+  let tag: ExternalChangesCase = notifications ? .pollingWithNotifications : .polling
+  return tag.rawValue << externalChangesPayloadBits | nanoseconds
+}
+
+@c @implementation
+public func swiftmmkv_external_changes_manual() -> swiftmmkv_external_changes {
+  ExternalChangesCase.manual.rawValue << externalChangesPayloadBits
+}
+
 // MARK: - Buffers
 
 /// Copies `strings` into a caller's buffer as a packed list, if all of it fits, and reports its
@@ -220,6 +286,7 @@ private func status<T>(
     case .storeIsSuspended: SWIFTMMKV_STORE_IS_SUSPENDED
     case .disableExpiryFailed: SWIFTMMKV_DISABLE_EXPIRY_FAILED
     case .storeIsClosed: SWIFTMMKV_STORE_IS_CLOSED
+    case .wrongEncryptionKey: SWIFTMMKV_WRONG_ENCRYPTION_KEY
     default: SWIFTMMKV_UNKNOWN_ERROR
     }
   }
@@ -256,6 +323,8 @@ public func swiftmmkv_status_message(_ status: swiftmmkv_status) -> UnsafePointe
     case SWIFTMMKV_UNKNOWN_ERROR:
       "The operation failed in a way this version of the interface has no status for."
     case SWIFTMMKV_STORE_IS_CLOSED: "The store is closed."
+    case SWIFTMMKV_WRONG_ENCRYPTION_KEY:
+      "The store was written with another encryption key than the one it was opened with."
     default: "An unknown status."
     }
   // A static string's bytes are NUL-terminated and live for the rest of the process.
@@ -419,6 +488,14 @@ public func swiftmmkv_configuration_set_default_expiry(
 ) {
   // The store's default is not an expiry that a store can have for its default.
   configuration.configuration.set(\.defaultExpiry, to: makeExpiry(expiry).flatMap { $0 })
+}
+
+@c @implementation
+public func swiftmmkv_configuration_set_external_changes(
+  _ configuration: OpaquePointer,
+  _ externalChanges: swiftmmkv_external_changes
+) {
+  configuration.configuration.set(\.externalChanges, to: makeExternalChanges(externalChanges))
 }
 
 // MARK: - Stores
@@ -838,23 +915,93 @@ private func withCBatch(
   _ batch: MMKVStore.ChangeBatch,
   _ body: (UnsafePointer<swiftmmkv_change_batch>) -> Void
 ) {
+  var value = swiftmmkv_change_batch()
+  value.whole_store_reason = SWIFTMMKV_WHOLE_STORE_REASON_NONE
+  value.is_external = batch.isExternal
+  switch batch.kind {
+  case .localKeys:
+    value.kind = UInt32(SWIFTMMKV_CHANGE_LOCAL_KEYS)
+  case .externalKeys:
+    value.kind = UInt32(SWIFTMMKV_CHANGE_EXTERNAL_KEYS)
+  case .wholeStore(let reason):
+    value.kind = UInt32(SWIFTMMKV_CHANGE_WHOLE_STORE)
+    value.whole_store_reason = reason.cValue
+  }
+  let keys = batch.kind.keys
   // Every key in one allocation, each ending in a NUL, and where each starts.
   var characters = [CChar]()
   var starts = [Int]()
-  for key in batch.keys {
+  for key in keys {
     starts.append(characters.count)
     characters.append(contentsOf: key.utf8CString)
   }
   characters.withUnsafeBufferPointer { characters in
     let keys = starts.map { characters.baseAddress! + $0 }
     keys.withUnsafeBufferPointer { keys in
-      var value = swiftmmkv_change_batch()
       value.keys = keys.isEmpty ? nil : keys.baseAddress
       value.key_count = keys.count
-      value.is_external = batch.isExternal
       withUnsafePointer(to: value, body)
     }
   }
+}
+
+extension MMKVStore.ChangeBatch.WholeStoreReason {
+  /// The `SWIFTMMKV_WHOLE_STORE_REASON_*` constant of the reason.
+  fileprivate var cValue: Int32 {
+    switch self {
+    case .resumed: SWIFTMMKV_WHOLE_STORE_REASON_RESUMED
+    case .restoredFromBackup: SWIFTMMKV_WHOLE_STORE_REASON_RESTORED_FROM_BACKUP
+    case .closed: SWIFTMMKV_WHOLE_STORE_REASON_CLOSED
+    default: SWIFTMMKV_WHOLE_STORE_REASON_EXTERNAL_CHANGE
+    }
+  }
+}
+
+/// Whether a batch C was given is a whole-store change, or names a key that satisfies
+/// `isCandidate`, as the candidate checks of ``MMKVStore/ChangeBatch`` ask. The keys are tested
+/// as C holds them, until one is a candidate.
+private func hasChangeCandidate(
+  _ batch: UnsafePointer<swiftmmkv_change_batch>,
+  where isCandidate: (UnsafePointer<CChar>) -> Bool
+) -> Bool {
+  let batch = batch.pointee
+  guard
+    batch.kind == UInt32(SWIFTMMKV_CHANGE_LOCAL_KEYS)
+      || batch.kind == UInt32(SWIFTMMKV_CHANGE_EXTERNAL_KEYS)
+  else {
+    return true
+  }
+  guard let keys = batch.keys else { return false }
+  return (0..<batch.key_count).contains { isCandidate(keys[$0]) }
+}
+
+/// Whether two C strings are the same.
+private func isSameCString(_ a: UnsafePointer<CChar>, _ b: UnsafePointer<CChar>) -> Bool {
+  var index = 0
+  while a[index] == b[index] {
+    if a[index] == 0 { return true }
+    index += 1
+  }
+  return false
+}
+
+@c @implementation
+public func swiftmmkv_change_batch_has_change_candidate(
+  _ batch: UnsafePointer<swiftmmkv_change_batch>,
+  _ key: UnsafePointer<CChar>
+) -> Bool {
+  hasChangeCandidate(batch, where: { isSameCString($0, key) })
+}
+
+@c @implementation
+public func swiftmmkv_change_batch_has_change_candidates_under(
+  _ batch: UnsafePointer<swiftmmkv_change_batch>,
+  _ prefix: UnsafePointer<CChar>,
+  _ separator: UnsafePointer<CChar>?
+) -> Bool {
+  let names = KeyNames(separator: makeSeparator(separator))
+  let prefix = String(cString: prefix)
+  return hasChangeCandidate(batch, where: { names.isAtOrUnder(String(cString: $0), prefix) })
 }
 
 @c @implementation
@@ -1150,6 +1297,7 @@ public func swiftmmkv_subscribe_to_integrity_failures(
       switch failure.kind {
       case .checksum: SWIFTMMKV_INTEGRITY_FAILURE_CHECKSUM
       case .fileLength: SWIFTMMKV_INTEGRITY_FAILURE_FILE_LENGTH
+      case .wrongEncryptionKey: SWIFTMMKV_INTEGRITY_FAILURE_WRONG_ENCRYPTION_KEY
       }
     failure.id.rawValue.withCString { onFailure(context.pointer, $0, kind) }
   }

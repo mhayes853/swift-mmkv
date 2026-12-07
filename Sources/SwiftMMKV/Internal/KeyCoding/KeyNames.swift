@@ -1,6 +1,10 @@
 /// Builds and matches the store keys of a value that is spread over several keys.
-struct KeyNames {
+package struct KeyNames {
   let separator: String
+
+  package init(separator: String) {
+    self.separator = separator
+  }
 
   /// The key of the part named `part` of the value at `key`.
   func child(_ part: String, of key: String) -> String {
@@ -8,7 +12,7 @@ struct KeyNames {
   }
 
   /// Whether `candidate` is `key` or the key of one of its parts.
-  func isAtOrUnder(_ candidate: String, _ key: String) -> Bool {
+  package func isAtOrUnder(_ candidate: String, _ key: String) -> Bool {
     candidate == key || self.remainder(of: candidate, under: key) != nil
   }
 

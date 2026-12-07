@@ -41,6 +41,12 @@ public struct MMKVConfiguration: Sendable, Hashable {
   /// The largest key-value pair the store accepts, in bytes, or `nil` for no limit.
   public var itemSizeLimit: Int?
 
+  /// The implementation of MMKV's core that opens the store.
+  ///
+  /// The package is moving from the vendored C++ core to one written in Swift. Until that is
+  /// done, tests and benchmarks use this to run against either.
+  @_spi(Engines) public var engine = Engine.cxx
+
   /// The data protection the store's files are given each time the store is opened, on Apple's
   /// platforms. A read-only store's files are left as they are.
   public var fileProtection: FileProtection
@@ -55,6 +61,13 @@ public struct MMKVConfiguration: Sendable, Hashable {
   /// has no option for, so leave this as ``MMKVExpiry/never`` for a store shared with
   /// JavaScript.
   public var defaultExpiry: MMKVExpiry
+
+  /// How a multi-process store watches for changes made by another process or another copy of
+  /// MMKV.
+  ///
+  /// Single-process stores ignore this option. Only stores on the Swift engine watch for
+  /// external changes automatically.
+  public var externalChanges: ExternalChanges
 
   /// Creates a configuration.
   ///
@@ -71,6 +84,7 @@ public struct MMKVConfiguration: Sendable, Hashable {
   ///   - itemSizeLimit: The largest key-value pair the store accepts, in bytes.
   ///   - fileProtection: The data protection the store's files are given on Apple's platforms.
   ///   - defaultExpiry: How long the store keeps a value written without an expiry of its own.
+  ///   - externalChanges: How a multi-process store watches for external changes.
   public init(
     id: MMKVStore.ID = .default,
     directory: MMKVDirectory,
@@ -82,7 +96,8 @@ public struct MMKVConfiguration: Sendable, Hashable {
     compareBeforeSet: Bool = false,
     itemSizeLimit: Int? = nil,
     fileProtection: FileProtection = .completeUntilFirstUserAuthentication,
-    defaultExpiry: MMKVExpiry = .never
+    defaultExpiry: MMKVExpiry = .never,
+    externalChanges: ExternalChanges = .default
   ) {
     self.id = id
     self.directory = directory
@@ -95,6 +110,7 @@ public struct MMKVConfiguration: Sendable, Hashable {
     self.itemSizeLimit = itemSizeLimit
     self.fileProtection = fileProtection
     self.defaultExpiry = defaultExpiry
+    self.externalChanges = externalChanges
   }
 }
 
@@ -155,6 +171,15 @@ extension MMKVConfiguration {
     }
   }
 
+  /// An implementation of MMKV's core.
+  @_spi(Engines) public enum Engine: String, Sendable, Hashable, CaseIterable {
+    /// The C++ core this package vendors.
+    case cxx
+
+    /// The Swift core that is replacing it.
+    case swift
+  }
+
   /// What to do when a store's file fails its integrity check, which can happen after the
   /// process is killed in the middle of a write.
   public enum Recovery: Sendable, Hashable {
@@ -185,5 +210,55 @@ extension MMKVConfiguration {
 
     /// The files keep whatever protection they have.
     case unchanged
+  }
+
+  /// How a multi-process store watches for changes made by another process or another copy of
+  /// MMKV.
+  ///
+  /// Watching runs only while the store has at least one active listener, pauses while the
+  /// store is suspended, and stops when the store is closed. Writing to a multi-process store
+  /// posts cross-process notifications whenever notifications are enabled, even without local
+  /// listeners, so other processes using this package hear about the writes immediately.
+  ///
+  /// Cross-process push notifications use Darwin notifications on Apple platforms and `inotify`
+  /// on Linux and Android. On other platforms, automatic detection relies on polling.
+  public struct ExternalChanges: Sendable, Hashable {
+    package static let defaultPollInterval: Duration = .milliseconds(250)
+    package static let minimumPollInterval: Duration = .milliseconds(1)
+
+    package let usesNotifications: Bool
+    package let pollInterval: Duration?
+
+    private init(usesNotifications: Bool, pollInterval: Duration?) {
+      self.usesNotifications = usesNotifications
+      self.pollInterval = pollInterval
+    }
+
+    /// Cross-process notifications between `swift-mmkv` instances plus polling every 250 ms
+    /// for other writers such as `react-native-mmkv`.
+    public static let `default` = Self(
+      usesNotifications: true,
+      pollInterval: Self.defaultPollInterval
+    )
+
+    /// Cross-process notifications between `swift-mmkv` instances, with no polling timer.
+    public static let notificationsOnly = Self(usesNotifications: true, pollInterval: nil)
+
+    /// Polls the store's mapped metadata every `interval`, optionally also posting and
+    /// listening for cross-process notifications.
+    ///
+    /// Intervals shorter than 1 millisecond are clamped to 1 millisecond.
+    public static func polling(
+      every interval: Duration,
+      notifications: Bool = true
+    ) -> Self {
+      Self(
+        usesNotifications: notifications,
+        pollInterval: max(interval, Self.minimumPollInterval)
+      )
+    }
+
+    /// Checks only on reads, writes, and ``MMKVStore/checkForExternalChanges()``.
+    public static let manual = Self(usesNotifications: false, pollInterval: nil)
   }
 }

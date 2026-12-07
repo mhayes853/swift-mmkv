@@ -20,19 +20,30 @@ import CSwiftMMKVCore
 /// Every read and write passes through, so entering and leaving are one atomic addition and
 /// one atomic load each. The mutex and the condition are only for a suspension or a closure,
 /// and for an operation that enters or leaves while one is under way.
+///
+/// While the gate has an ``ExpiringActivity``, each operation that is not inside another of its
+/// thread's runs inside it, so the process is not suspended while that operation holds the file
+/// lock. An operation the activity cannot keep the process running for is turned away, as if
+/// the store were suspended.
 final class StoreGate: @unchecked Sendable {
   /// What ``enter()`` hands back for ``leave(_:)``.
   enum Pass {
     /// The operation is counted among those under way.
     case counted
+    /// The operation is counted, and joined this activity, which it must leave.
+    case joined(ExpiringActivity)
     /// The operation is inside one of the calling thread's own, which is counted.
     case inside
   }
 
-  /// The operations under way that were counted.
-  private let underWay: UnsafeMutablePointer<Int64>
-  /// Not zero while the gate is suspended, and once it is closed.
-  private let isTurningAway: UnsafeMutablePointer<Int64>
+  private static let turningAwayBit: Int64 = 1 << 0
+  private static let hasActivityBit: Int64 = 1 << 1
+
+  /// Contiguous atomic counters: `[0]` = operations under way, `[1]` = flags (`turningAwayBit` |
+  /// `hasActivityBit`). Combining the flags lets `enter()` check both in one atomic load.
+  private let counters: UnsafeMutablePointer<Int64>
+  private var underWay: UnsafeMutablePointer<Int64> { self.counters }
+  private var flags: UnsafeMutablePointer<Int64> { self.counters + 1 }
   private let mutex: UnsafeMutablePointer<pthread_mutex_t>
   private let didChange: UnsafeMutablePointer<pthread_cond_t>
   // Guarded by the mutex.
@@ -42,14 +53,13 @@ final class StoreGate: @unchecked Sendable {
   /// finds the gate empty first.
   private var free: (() -> Void)?
   private var hasFreed = false
+  private var activity: ExpiringActivity?
 
   init() {
-    self.underWay = .allocate(capacity: 1)
-    self.isTurningAway = .allocate(capacity: 1)
+    self.counters = .allocate(capacity: 2)
+    self.counters.initialize(repeating: 0, count: 2)
     self.mutex = .allocate(capacity: 1)
     self.didChange = .allocate(capacity: 1)
-    self.underWay.initialize(to: 0)
-    self.isTurningAway.initialize(to: 0)
     pthread_mutex_init(self.mutex, nil)
     pthread_cond_init(self.didChange, nil)
   }
@@ -59,8 +69,15 @@ final class StoreGate: @unchecked Sendable {
     pthread_mutex_destroy(self.mutex)
     self.didChange.deallocate()
     self.mutex.deallocate()
-    self.isTurningAway.deallocate()
-    self.underWay.deallocate()
+    self.counters.deallocate()
+  }
+
+  /// Updates the atomic flags word from the mutex-protected state. Called with `mutex` held.
+  private func updateFlagsLocked() {
+    var value: Int64 = 0
+    if self.hasSuspended || self.hasClosed { value |= Self.turningAwayBit }
+    if self.activity != nil { value |= Self.hasActivityBit }
+    mmkv_atomic_store(self.flags, value)
   }
 
   /// Whether the gate is suspended. A closed gate is not: it cannot be resumed.
@@ -76,6 +93,27 @@ final class StoreGate: @unchecked Sendable {
     return self.hasClosed
   }
 
+  /// Runs the operations that begin from now on inside `activity`, or directly if it is `nil`.
+  func setActivity(_ activity: ExpiringActivity?) {
+    pthread_mutex_lock(self.mutex)
+    defer { pthread_mutex_unlock(self.mutex) }
+    self.activity = activity
+    self.updateFlagsLocked()
+  }
+
+  /// Stops running operations inside `activity`, unless the gate has another activity by now.
+  ///
+  /// - Returns: Whether `activity` was the gate's active activity and was removed.
+  @discardableResult
+  func removeActivity(_ activity: ExpiringActivity) -> Bool {
+    pthread_mutex_lock(self.mutex)
+    defer { pthread_mutex_unlock(self.mutex) }
+    guard self.activity === activity else { return false }
+    self.activity = nil
+    self.updateFlagsLocked()
+    return true
+  }
+
   /// Begins an operation that runs none of the caller's code.
   ///
   /// An operation inside one of the calling thread's scopes is always let through, because the
@@ -84,13 +122,44 @@ final class StoreGate: @unchecked Sendable {
   ///
   /// - Returns: `nil` if the operation is turned away. Otherwise it may go ahead, and must hand
   ///   what is returned to ``leave(_:)`` when done.
+  @inline(__always)
   func enter() -> Pass? {
     // Counted before looking, so that a suspension or a closure that has not seen this
     // operation is seen by it.
     mmkv_atomic_add(self.underWay, 1)
-    guard mmkv_atomic_load(self.isTurningAway) != 0 else { return .counted }
+    let flags = mmkv_atomic_load(self.flags)
+    if flags == 0 {
+      return .counted
+    }
+    return self.enterSlow(flags: flags)
+  }
+
+  @inline(never)
+  private func enterSlow(flags: Int64) -> Pass? {
+    if flags & Self.turningAwayBit == 0 {
+      // The activity a scope of this thread joined already covers the operation.
+      return ThreadGateScopes.current.isInside(self) ? .counted : self.joinActivity()
+    }
     self.uncount()
     return ThreadGateScopes.current.isInside(self) ? .inside : nil
+  }
+
+  /// Joins the gate's activity, if it still has one, on behalf of an operation that has been
+  /// counted. A suspension waits for the operation meanwhile.
+  ///
+  /// - Returns: `nil`, having taken back the operation's count, if the activity cannot keep the
+  ///   process running.
+  private func joinActivity() -> Pass? {
+    pthread_mutex_lock(self.mutex)
+    let activity = self.activity
+    pthread_mutex_unlock(self.mutex)
+    guard let activity else { return .counted }
+    // Starting an activity can wait on the system, so it happens outside the mutex.
+    guard activity.enter() else {
+      self.uncount()
+      return nil
+    }
+    return .joined(activity)
   }
 
   /// Begins an operation that runs the caller's code, which may begin operations of its own,
@@ -103,31 +172,50 @@ final class StoreGate: @unchecked Sendable {
   ///   ``leaveScope(isHeldAcrossCalls:)``.
   func enterScope(isHeldAcrossCalls: Bool = false) -> Bool {
     let scopes = ThreadGateScopes.current
-    if !scopes.isInside(self) {
-      // A thread's scopes are counted once, by the outermost.
-      mmkv_atomic_add(self.underWay, 1)
-      guard mmkv_atomic_load(self.isTurningAway) == 0 else {
-        self.uncount()
-        return false
-      }
+    if scopes.isInside(self) {
+      scopes.enter(self, isHeldAcrossCalls: isHeldAcrossCalls)
+      return true
     }
-    scopes.enter(self, isHeldAcrossCalls: isHeldAcrossCalls)
+    // A thread's scopes are counted once, by the outermost.
+    mmkv_atomic_add(self.underWay, 1)
+    let flags = mmkv_atomic_load(self.flags)
+    guard flags & Self.turningAwayBit == 0 else {
+      self.uncount()
+      return false
+    }
+    guard let pass = flags & Self.hasActivityBit != 0 ? self.joinActivity() : .counted else {
+      return false
+    }
+    scopes.enter(self, pass: pass, isHeldAcrossCalls: isHeldAcrossCalls)
     return true
   }
 
   /// Ends an operation that ``enter()`` let through.
+  @inline(__always)
   func leave(_ pass: Pass) {
-    guard pass == .counted else { return }
+    if case .counted = pass {
+      mmkv_atomic_add(self.underWay, -1)
+      if mmkv_atomic_load(self.flags) & Self.turningAwayBit != 0 {
+        self.didUncount()
+      }
+      return
+    }
+    self.leaveSlow(pass)
+  }
+
+  @inline(never)
+  private func leaveSlow(_ pass: Pass) {
+    guard case .joined(let activity) = pass else { return }
     mmkv_atomic_add(self.underWay, -1)
-    if mmkv_atomic_load(self.isTurningAway) != 0 {
+    if mmkv_atomic_load(self.flags) & Self.turningAwayBit != 0 {
       self.didUncount()
     }
+    activity.leave()
   }
 
   /// Ends a scope that ``enterScope(isHeldAcrossCalls:)`` let through, with the same argument.
   func leaveScope(isHeldAcrossCalls: Bool = false) {
-    let wasOutermost = ThreadGateScopes.current.leave(self, isHeldAcrossCalls: isHeldAcrossCalls)
-    self.leave(wasOutermost ? .counted : .inside)
+    self.leave(ThreadGateScopes.current.leave(self, isHeldAcrossCalls: isHeldAcrossCalls))
   }
 
   /// Whether the calling thread is in a scope that it entered to hold across calls, and has
@@ -160,7 +248,7 @@ final class StoreGate: @unchecked Sendable {
     defer { pthread_mutex_unlock(self.mutex) }
     guard !self.hasClosed else { return }
     self.hasSuspended = true
-    mmkv_atomic_store(self.isTurningAway, 1)
+    self.updateFlagsLocked()
     self.waitForOtherThreads()
   }
 
@@ -172,7 +260,7 @@ final class StoreGate: @unchecked Sendable {
     defer { pthread_mutex_unlock(self.mutex) }
     guard !self.hasClosed, self.hasSuspended else { return false }
     self.hasSuspended = false
-    mmkv_atomic_store(self.isTurningAway, 0)
+    self.updateFlagsLocked()
     return true
   }
 
@@ -190,7 +278,7 @@ final class StoreGate: @unchecked Sendable {
     if didClose {
       self.hasClosed = true
       self.free = free
-      mmkv_atomic_store(self.isTurningAway, 1)
+      self.updateFlagsLocked()
     }
     self.waitForOtherThreads()
     let free = self.takeFreeIfEmpty()
@@ -228,12 +316,16 @@ final class StoreGate: @unchecked Sendable {
   }
 }
 
-/// The gates the current thread has a scope inside, how many scopes deep it is in each, and how
-/// many of those it holds across calls.
+/// The gates the current thread has a scope inside, how many scopes deep it is in each, how
+/// many of those it holds across calls, and the pass the outermost scope took.
 ///
 /// Each thread has its own, so a thread reads and writes it without a lock.
 private final class ThreadGateScopes {
-  private var depths = [(gate: ObjectIdentifier, depth: Int, heldAcrossCalls: Int)]()
+  private var depths = [
+    (
+      gate: ObjectIdentifier, depth: Int, heldAcrossCalls: Int, pass: StoreGate.Pass
+    )
+  ]()
 
   static var current: ThreadGateScopes {
     if let pointer = pthread_getspecific(threadGateScopesKey) {
@@ -252,26 +344,26 @@ private final class ThreadGateScopes {
     self.index(of: gate).map { self.depths[$0].heldAcrossCalls > 0 } ?? false
   }
 
-  func enter(_ gate: StoreGate, isHeldAcrossCalls: Bool) {
+  func enter(_ gate: StoreGate, pass: StoreGate.Pass = .inside, isHeldAcrossCalls: Bool) {
     let held = isHeldAcrossCalls ? 1 : 0
     if let index = self.index(of: gate) {
       self.depths[index].depth += 1
       self.depths[index].heldAcrossCalls += held
     } else {
-      self.depths.append((ObjectIdentifier(gate), 1, held))
+      self.depths.append((ObjectIdentifier(gate), 1, held, pass))
     }
   }
 
-  /// - Returns: Whether the scope was the thread's outermost in `gate`.
-  func leave(_ gate: StoreGate, isHeldAcrossCalls: Bool) -> Bool {
-    guard let index = self.index(of: gate) else { return false }
+  /// - Returns: The pass the outermost scope in `gate` took if this was it, or
+  ///   ``StoreGate/Pass/inside`` otherwise.
+  func leave(_ gate: StoreGate, isHeldAcrossCalls: Bool) -> StoreGate.Pass {
+    guard let index = self.index(of: gate) else { return .inside }
     self.depths[index].depth -= 1
     if isHeldAcrossCalls {
       self.depths[index].heldAcrossCalls -= 1
     }
-    guard self.depths[index].depth == 0 else { return false }
-    self.depths.remove(at: index)
-    return true
+    guard self.depths[index].depth == 0 else { return .inside }
+    return self.depths.remove(at: index).pass
   }
 
   private func index(of gate: StoreGate) -> Int? {

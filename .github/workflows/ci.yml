@@ -24,6 +24,11 @@ jobs:
           - name: lean
             traits: "--disable-default-traits"
             forbidden-modules: "Foundation|FoundationEssentials|FoundationInternationalization"
+          # The suite against the Swift core that is replacing the C++ one. See
+          # Docs/swift-core-migration.md.
+          - name: Swift core
+            traits: ""
+            engine: swift
     steps:
       - uses: actions/checkout@v4
 
@@ -36,11 +41,13 @@ jobs:
 
       - name: Test
         run: swift test ${{ matrix.traits }}
+        env:
+          SWIFTMMKV_TEST_ENGINE: ${{ matrix.engine || 'cxx' }}
 
       # A binding in another language links or loads the C interface as one library. The
-      # library is built without traits, so one of the two jobs is enough.
+      # library is built without traits, so one job is enough.
       - name: Build the C library, and link a C program with it
-        if: matrix.traits == ''
+        if: matrix.traits == '' && !matrix.engine
         run: Scripts/test-c-library.sh
         env:
           CC: clang
@@ -102,11 +109,24 @@ jobs:
       - name: Test with swift-tagged and without Foundation
         run: swift test --traits Tagged
 
+      # The same suite against the Swift core that is replacing the C++ one. Tests for features
+      # it does not have yet are skipped. See Docs/swift-core-migration.md.
+      - name: Test the Swift core
+        run: swift test --traits Sharing,Foundation,Logging,UUIDV7,Tagged
+        env:
+          SWIFTMMKV_TEST_ENGINE: swift
+
       - name: Build the C library, and link a C program with it
         run: Scripts/test-c-library.sh
 
       - name: Check core symbols are renamed
         run: Scripts/check-symbols.sh
+
+      # Keeps the benchmarks compiling. They are run by hand; see Benchmarks/README.md.
+      - name: Build benchmarks
+        run: swift build --package-path Benchmarks -c release
+        env:
+          BENCHMARK_DISABLE_JEMALLOC: "1"
 
       - name: Check the C interface is implemented
         run: Scripts/check-c-interface.sh
