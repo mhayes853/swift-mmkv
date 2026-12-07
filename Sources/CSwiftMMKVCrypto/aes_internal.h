@@ -29,4 +29,17 @@ int swiftmmkv_aes_armv8_set_encrypt_key(const uint8_t *user_key, int bits, void 
 void swiftmmkv_aes_armv8_encrypt(const uint8_t *in, uint8_t *out, const void *key);
 #endif
 
+// Hardware AES-NI in aes_x86.c, on 64-bit x86.
+#if defined(__x86_64__)
+#  define SWIFTMMKV_HAS_X86_AES 1
+int swiftmmkv_aes_x86_set_encrypt_key(const uint8_t *user_key, int bits, swiftmmkv_aes_key *key);
+void swiftmmkv_aes_x86_encrypt(const uint8_t *in, uint8_t *out, const swiftmmkv_aes_key *key);
+void swiftmmkv_aes_x86_cfb128_encrypt(
+  const uint8_t *in, uint8_t *out, size_t len, const swiftmmkv_aes_key *key, uint8_t *ivec,
+  uint32_t *num);
+void swiftmmkv_aes_x86_cfb128_decrypt(
+  const uint8_t *in, uint8_t *out, size_t len, const swiftmmkv_aes_key *key, uint8_t *ivec,
+  uint32_t *num);
+#endif
+
 #endif

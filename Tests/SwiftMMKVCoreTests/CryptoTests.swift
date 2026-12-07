@@ -98,12 +98,45 @@ import Testing
     }
   }
 
-  @Test func `Uses The ARMv8 Instructions On 64-bit ARM`() {
+  @Test func `Uses Hardware Instructions When Available`() {
     #if arch(arm64)
       #expect(swiftmmkv_aes_uses_hardware())
+    #elseif arch(x86_64)
+      // x86_64 dispatches to AES-NI when CPUID reports support, and portable C otherwise.
+      _ = swiftmmkv_aes_uses_hardware()
     #else
       #expect(!swiftmmkv_aes_uses_hardware())
     #endif
+  }
+
+  @Test(arguments: [128, 256])
+  func `CFB-128 Large Buffers Match In-Place And Out-Of-Place`(bits: Int32) {
+    let key = Self.vectors[bits == 128 ? 0 : 1].key
+    var generator = SplitMix64(seed: UInt64(bits) ^ 0x55aa)
+    let message = (0..<513).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+    var encrypter = CFBStream(key: key, iv: Self.iv)
+    let ciphertext = encrypter.encrypt(message)
+
+    var decrypter = CFBStream(key: key, iv: Self.iv)
+    #expect(decrypter.decrypt(ciphertext) == message)
+
+    // In-place decryption must handle `in == out` across the 4-way parallel path.
+    var aesKey = swiftmmkv_aes_key()
+    #expect(swiftmmkv_aes_set_encrypt_key(key, bits, &aesKey) == 0)
+    var iv = Self.iv
+    var num: UInt32 = 0
+    var inPlace = ciphertext
+    inPlace.withUnsafeMutableBufferPointer { buffer in
+      swiftmmkv_aes_cfb128_decrypt(
+        buffer.baseAddress,
+        buffer.baseAddress,
+        buffer.count,
+        &aesKey,
+        &iv,
+        &num
+      )
+    }
+    #expect(inPlace == message)
   }
 }
 

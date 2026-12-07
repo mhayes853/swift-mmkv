@@ -1,7 +1,5 @@
-// Chooses between the ARMv8 AES instructions and the portable implementation the same way
-// MMKV v2.4.3 does: always the instructions on 64-bit ARM Apple platforms, the instructions on
-// 64-bit ARM Linux and Android when the CPU reports them (MMKV's `initialize()` in MMKV.cpp),
-// and the portable implementation everywhere else.
+// Chooses between hardware AES instructions (ARMv8 on 64-bit ARM, AES-NI on 64-bit x86) and
+// the portable C implementation.
 
 #include "aes_internal.h"
 
@@ -26,6 +24,22 @@ static bool hasHardware(void) {
 }
 #elif defined(SWIFTMMKV_HAS_ARMV8_AES)
 static bool hasHardware(void) { return true; }
+#elif defined(SWIFTMMKV_HAS_X86_AES)
+#  include <cpuid.h>
+#  include <stdatomic.h>
+
+static _Atomic int hardwareState = 0;
+
+static bool hasHardware(void) {
+  int state = atomic_load_explicit(&hardwareState, memory_order_relaxed);
+  if (state == 0) {
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    bool supported = __get_cpuid(1, &eax, &ebx, &ecx, &edx) && ((ecx & (1u << 25)) != 0);
+    state = supported ? 1 : 2;
+    atomic_store_explicit(&hardwareState, state, memory_order_relaxed);
+  }
+  return state == 1;
+}
 #else
 static bool hasHardware(void) { return false; }
 #endif
@@ -37,6 +51,10 @@ int swiftmmkv_aes_set_encrypt_key(const uint8_t *user_key, int bits, swiftmmkv_a
   if (hasHardware()) {
     return swiftmmkv_aes_armv8_set_encrypt_key(user_key, bits, key);
   }
+#elif defined(SWIFTMMKV_HAS_X86_AES)
+  if (hasHardware()) {
+    return swiftmmkv_aes_x86_set_encrypt_key(user_key, bits, key);
+  }
 #endif
   return swiftmmkv_aes_portable_set_encrypt_key(user_key, bits, key);
 }
@@ -45,6 +63,11 @@ void swiftmmkv_aes_encrypt(const uint8_t *in, uint8_t *out, const swiftmmkv_aes_
 #if defined(SWIFTMMKV_HAS_ARMV8_AES)
   if (hasHardware()) {
     swiftmmkv_aes_armv8_encrypt(in, out, key);
+    return;
+  }
+#elif defined(SWIFTMMKV_HAS_X86_AES)
+  if (hasHardware()) {
+    swiftmmkv_aes_x86_encrypt(in, out, key);
     return;
   }
 #endif

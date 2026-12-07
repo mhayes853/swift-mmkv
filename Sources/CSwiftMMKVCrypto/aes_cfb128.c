@@ -17,28 +17,43 @@
 
 #include "aes_internal.h"
 
+#include <string.h>
+
 void swiftmmkv_aes_cfb128_encrypt(
   const uint8_t *in, uint8_t *out, size_t len, const swiftmmkv_aes_key *key, uint8_t *ivec,
   uint32_t *num) {
   if (!in || !out || len == 0) {
     return;
   }
+#if defined(SWIFTMMKV_HAS_X86_AES)
+  if (swiftmmkv_aes_uses_hardware()) {
+    swiftmmkv_aes_x86_cfb128_encrypt(in, out, len, key, ivec, num);
+    return;
+  }
+#endif
   uint32_t n = *num;
 
   while (n && len) {
     *(out++) = ivec[n] ^= *(in++);
     --len;
-    n = (n + 1) % 16;
+    n = (n + 1) & 15;
   }
   while (len >= 16) {
     swiftmmkv_aes_encrypt(ivec, ivec, key);
-    for (; n < 16; ++n) {
-      out[n] = ivec[n] ^= in[n];
-    }
+    uint64_t iv0, iv1, in0, in1;
+    memcpy(&iv0, ivec, 8);
+    memcpy(&iv1, ivec + 8, 8);
+    memcpy(&in0, in, 8);
+    memcpy(&in1, in + 8, 8);
+    iv0 ^= in0;
+    iv1 ^= in1;
+    memcpy(ivec, &iv0, 8);
+    memcpy(ivec + 8, &iv1, 8);
+    memcpy(out, &iv0, 8);
+    memcpy(out + 8, &iv1, 8);
     len -= 16;
     out += 16;
     in += 16;
-    n = 0;
   }
   if (len) {
     swiftmmkv_aes_encrypt(ivec, ivec, key);
@@ -57,6 +72,12 @@ void swiftmmkv_aes_cfb128_decrypt(
   if (!in || !out || len == 0) {
     return;
   }
+#if defined(SWIFTMMKV_HAS_X86_AES)
+  if (swiftmmkv_aes_uses_hardware()) {
+    swiftmmkv_aes_x86_cfb128_decrypt(in, out, len, key, ivec, num);
+    return;
+  }
+#endif
   uint32_t n = *num;
 
   while (n && len) {
@@ -64,19 +85,24 @@ void swiftmmkv_aes_cfb128_decrypt(
     *(out++) = ivec[n] ^ c;
     ivec[n] = c;
     --len;
-    n = (n + 1) % 16;
+    n = (n + 1) & 15;
   }
   while (len >= 16) {
     swiftmmkv_aes_encrypt(ivec, ivec, key);
-    for (; n < 16; ++n) {
-      uint8_t c = in[n];
-      out[n] = ivec[n] ^ c;
-      ivec[n] = c;
-    }
+    uint64_t iv0, iv1, c0, c1;
+    memcpy(&iv0, ivec, 8);
+    memcpy(&iv1, ivec + 8, 8);
+    memcpy(&c0, in, 8);
+    memcpy(&c1, in + 8, 8);
+    uint64_t p0 = iv0 ^ c0;
+    uint64_t p1 = iv1 ^ c1;
+    memcpy(ivec, &c0, 8);
+    memcpy(ivec + 8, &c1, 8);
+    memcpy(out, &p0, 8);
+    memcpy(out + 8, &p1, 8);
     len -= 16;
     out += 16;
     in += 16;
-    n = 0;
   }
   if (len) {
     swiftmmkv_aes_encrypt(ivec, ivec, key);
