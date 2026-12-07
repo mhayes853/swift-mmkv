@@ -440,9 +440,9 @@ struct MMKVStoreAutomaticExternalChangesTests {
       async throws
     {
       let notificationCount = 100
-      let helperURL = try #require(Self.testHelperURL())
       let directory = temporaryRootDirectory()
       let id = MMKVStore.ID(rawValue: "external-process-\(UUID().uuidString)")
+      let readyPath = "\(directory)/helper.ready"
       let store = try makeStore(
         id: id,
         rootDirectory: directory,
@@ -459,12 +459,20 @@ struct MMKVStoreAutomaticExternalChangesTests {
       defer { subscription.cancel() }
 
       let stdinPipe = Pipe()
-      let stdoutPipe = Pipe()
+      let stderrPipe = Pipe()
       let process = Process()
-      process.executableURL = helperURL
-      process.arguments = [directory, id.rawValue, "\(notificationCount)"]
+      process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+      process.arguments = Self.childProcessArguments(filter: "externalProcessNotificationWriter")
+      var environment = ProcessInfo.processInfo.environment
+      environment["SWIFTMMKV_TEST_ENGINE"] = "swift"
+      environment["SWIFTMMKV_EXTERNAL_WRITER_DIR"] = directory
+      environment["SWIFTMMKV_EXTERNAL_WRITER_ID"] = id.rawValue
+      environment["SWIFTMMKV_EXTERNAL_WRITER_COUNT"] = "\(notificationCount)"
+      environment["SWIFTMMKV_EXTERNAL_WRITER_READY"] = readyPath
+      process.environment = environment
       process.standardInput = stdinPipe
-      process.standardOutput = stdoutPipe
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = stderrPipe
       try process.run()
       defer {
         if process.isRunning {
@@ -473,15 +481,17 @@ struct MMKVStoreAutomaticExternalChangesTests {
       }
 
       // Wait until the child process has opened the shared store.
-      var readyByte: UInt8 = 0
-      while true {
-        let countRead = read(stdoutPipe.fileHandleForReading.fileDescriptor, &readyByte, 1)
-        if countRead == 1 { break }
-        if countRead < 0 && errno == EINTR { continue }
-        Issue.record("External helper process exited before signalling readiness.")
+      let ready = await self.waitUntil(timeout: .seconds(10)) {
+        FileManager.default.fileExists(atPath: readyPath) || !process.isRunning
+      }
+      if !ready || !FileManager.default.fileExists(atPath: readyPath) {
+        let stderr = String(
+          decoding: stderrPipe.fileHandleForReading.readDataToEndOfFile(),
+          as: UTF8.self
+        )
+        Issue.record("External helper process did not become ready. stderr: \(stderr)")
         return
       }
-      #expect(readyByte == UInt8(ascii: "R"))
 
       let writeFD = stdinPipe.fileHandleForWriting.fileDescriptor
       for index in 0..<notificationCount {
@@ -517,28 +527,64 @@ struct MMKVStoreAutomaticExternalChangesTests {
       }
     }
 
-    private static func testHelperURL() -> URL? {
-      var candidates = [URL]()
-      #if os(macOS)
-        candidates.append(
-          Bundle(for: BundleToken.self).bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("SwiftMMKVTestHelper")
-        )
-      #endif
-      candidates.append(
-        URL(fileURLWithPath: CommandLine.arguments[0])
-          .deletingLastPathComponent()
-          .appendingPathComponent("SwiftMMKVTestHelper")
+    @Test(
+      .enabled(if: ProcessInfo.processInfo.environment["SWIFTMMKV_EXTERNAL_WRITER_DIR"] != nil)
+    )
+    func externalProcessNotificationWriter() throws {
+      let env = ProcessInfo.processInfo.environment
+      let directory = try #require(env["SWIFTMMKV_EXTERNAL_WRITER_DIR"])
+      let id = try #require(env["SWIFTMMKV_EXTERNAL_WRITER_ID"])
+      let count = try #require(env["SWIFTMMKV_EXTERNAL_WRITER_COUNT"].flatMap(Int.init))
+      let readyPath = try #require(env["SWIFTMMKV_EXTERNAL_WRITER_READY"])
+
+      let store = try makeStore(
+        id: MMKVStore.ID(rawValue: id),
+        rootDirectory: directory,
+        mode: .multiProcess,
+        externalChanges: .notificationsOnly,
+        engine: .swift
       )
-      return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+      _ = store.count
+      #expect(FileManager.default.createFile(atPath: readyPath, contents: Data()))
+
+      func readByte() -> UInt8? {
+        var value: UInt8 = 0
+        while true {
+          let countRead = read(STDIN_FILENO, &value, 1)
+          if countRead == 1 { return value }
+          if countRead < 0 && errno == EINTR { continue }
+          return nil
+        }
+      }
+
+      for index in 0..<count {
+        try #require(readByte() != nil)
+        #expect(store.set(index, forKey: "notification.\(index)"))
+      }
+
+      // Wait for the parent to close stdin after verifying the final notification.
+      _ = readByte()
+      store.close()
+    }
+
+    private static func childProcessArguments(filter: String) -> [String] {
+      let raw = CommandLine.arguments
+      var arguments = [String]()
+      for flag in ["--test-bundle-path", "--testing-library"] {
+        if let index = raw.firstIndex(of: flag), index + 1 < raw.count {
+          arguments.append(contentsOf: [flag, raw[index + 1]])
+        }
+      }
+      #if os(Linux)
+        if !arguments.contains("--testing-library") {
+          arguments.append(contentsOf: ["--testing-library", "swift-testing"])
+        }
+      #endif
+      arguments.append(contentsOf: ["--filter", filter])
+      return arguments
     }
   #endif
 }
-
-#if os(macOS)
-  private final class BundleToken {}
-#endif
 
 #if canImport(Darwin)
   /// Counts Darwin notifications delivered for one notification name.

@@ -123,20 +123,12 @@ let cInterfaceTarget: Target = .target(
   dependencies: ["CSwiftMMKV", "SwiftMMKV"]
 )
 
-// Child process helper used by multi-process external-change tests in `SwiftMMKVTests`.
-let testHelperTarget: Target = .executableTarget(
-  name: "SwiftMMKVTestHelper",
-  dependencies: ["SwiftMMKV"],
-  path: "Tests/SwiftMMKVTestHelper"
-)
-
 let testTarget: Target = .testTarget(
   name: "SwiftMMKVTests",
   dependencies: [
     "SwiftMMKV",
     "CSwiftMMKV",
     "SwiftMMKVC",
-    .target(name: "SwiftMMKVTestHelper", condition: .when(platforms: [.macOS, .linux])),
     .target(name: "_SwiftMMKVFoundation", condition: .when(traits: ["Foundation"])),
     .product(name: "Sharing", package: "swift-sharing", condition: .when(traits: ["Sharing"])),
     .product(
@@ -176,7 +168,12 @@ let package = Package(
   ],
   products: [
     .library(name: "SwiftMMKV", targets: ["SwiftMMKV"]),
-    .library(name: "SwiftMMKVC", targets: ["SwiftMMKVC"])
+    .library(name: "SwiftMMKVC", targets: ["SwiftMMKVC"]),
+    // The same interface as libraries of a fixed kind, for a binding in another language:
+    // shared to load at run time, and static to link into the binding's own binary.
+    // Scripts/build-c-library.sh builds either.
+    .library(name: "SwiftMMKVCDynamic", type: .dynamic, targets: ["SwiftMMKVC"]),
+    .library(name: "SwiftMMKVCStatic", type: .static, targets: ["SwiftMMKVC"])
   ],
   traits: [
     .default(enabledTraits: ["Foundation"]),
@@ -225,7 +222,6 @@ let package = Package(
     libraryTarget,
     cInterfaceHeaderTarget,
     cInterfaceTarget,
-    testHelperTarget,
     testTarget,
     coreTestTarget
   ],
