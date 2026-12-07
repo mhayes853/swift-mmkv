@@ -50,10 +50,10 @@ struct ChangeTracker: ~Copyable {
     }
   }
 
-  private var table = SlotTable<Slot>()
+  private var table: SlotTable<Slot>
   private var arena: UnsafeMutableRawPointer?
   private var arenaCapacity = 0
-  private var arenaUsed = 0
+  private(set) var arenaUsed = 0
   private var arenaGarbage = 0
 
   /// The longest value that is its own fingerprint.
@@ -61,9 +61,10 @@ struct ChangeTracker: ~Copyable {
 
   private static let hashSeed = UInt64.random(in: .min ... .max)
 
-  init(minimumCapacity: Int = 0) {
-    if minimumCapacity > 0 {
-      self.table.reserveCapacity(minimumCapacity)
+  init(minimumCapacity: Int = 0, arenaCapacity: Int = 0) {
+    self.table = SlotTable<Slot>(minimumCapacity: minimumCapacity)
+    if arenaCapacity > 0 {
+      self.resizeArena(to: max(arenaCapacity, 256))
     }
   }
 
@@ -262,7 +263,10 @@ extension StoreState {
     self.lockProcess(.shared)
     defer { self.unlockProcess(.shared) }
     guard MetaInfo.Summary(reading: self.metaFile.memory!).describes(self.metaInfo) else { return }
-    var tracker = ChangeTracker(minimumCapacity: self.indexCount)
+    var tracker = ChangeTracker(
+      minimumCapacity: self.indexCount,
+      arenaCapacity: self.indexCount * 16
+    )
     self.forEachFingerprint { key, fingerprint in
       tracker.set(fingerprint, for: key)
     }
@@ -358,7 +362,10 @@ extension StoreState {
   /// keys that no longer have one, sorted.
   mutating func trackRewrite(from old: consuming ChangeTracker?) -> ContentChange {
     guard let old else { return .unknown }
-    var next = ChangeTracker(minimumCapacity: self.indexCount)
+    var next = ChangeTracker(
+      minimumCapacity: self.indexCount,
+      arenaCapacity: max(old.arenaUsed, self.indexCount * 16)
+    )
     var keys = [String]()
     var keptCount = 0
     self.forEachFingerprint { key, fingerprint in

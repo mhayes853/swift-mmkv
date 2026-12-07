@@ -31,8 +31,8 @@ struct SlotTable<Slot: HashTableSlot>: ~Copyable {
 
   private static var minimumCapacity: Int { 16 }
 
-  init() {
-    self.capacity = Self.minimumCapacity
+  init(minimumCapacity: Int = 0) {
+    self.capacity = minimumCapacity > 0 ? Self.capacity(for: minimumCapacity) : Self.minimumCapacity
     self.slots = Self.allocate(self.capacity)
     self.seed = UInt64.random(in: .min ... .max)
   }

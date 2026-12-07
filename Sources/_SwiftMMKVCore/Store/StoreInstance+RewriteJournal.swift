@@ -52,19 +52,36 @@ extension StoreState {
       return nil
     }
     let dataSize = fixed32Size + self.actualSize
-    let didWrite = withUnsafeTemporaryAllocation(
-      byteCount: Self.journalHeaderSize,
-      alignment: 4
-    ) { header in
-      header.baseAddress!.copyMemory(from: meta, byteCount: MetaInfo.size)
-      header.storeBytes(
-        of: UInt32(truncatingIfNeeded: dataSize).littleEndian,
-        toByteOffset: MetaInfo.size,
-        as: UInt32.self
-      )
-      return self.fileSystem.lseek(descriptor, 0, SEEK_SET) == 0
-        && self.writeAll(descriptor, UnsafeRawBufferPointer(header))
-        && self.writeAll(descriptor, UnsafeRawBufferPointer(start: data, count: dataSize))
+    let didWrite: Bool
+    if dataSize <= Self.coalescedJournalWriteLimit {
+      let totalSize = Self.journalHeaderSize + dataSize
+      didWrite = withUnsafeTemporaryAllocation(byteCount: totalSize, alignment: 4) { buffer in
+        let base = buffer.baseAddress!
+        base.copyMemory(from: meta, byteCount: MetaInfo.size)
+        buffer.storeBytes(
+          of: UInt32(truncatingIfNeeded: dataSize).littleEndian,
+          toByteOffset: MetaInfo.size,
+          as: UInt32.self
+        )
+        (base + Self.journalHeaderSize).copyMemory(from: data, byteCount: dataSize)
+        return self.fileSystem.lseek(descriptor, 0, SEEK_SET) == 0
+          && self.writeAll(descriptor, UnsafeRawBufferPointer(buffer))
+      }
+    } else {
+      didWrite = withUnsafeTemporaryAllocation(
+        byteCount: Self.journalHeaderSize,
+        alignment: 4
+      ) { header in
+        header.baseAddress!.copyMemory(from: meta, byteCount: MetaInfo.size)
+        header.storeBytes(
+          of: UInt32(truncatingIfNeeded: dataSize).littleEndian,
+          toByteOffset: MetaInfo.size,
+          as: UInt32.self
+        )
+        return self.fileSystem.lseek(descriptor, 0, SEEK_SET) == 0
+          && self.writeAll(descriptor, UnsafeRawBufferPointer(header))
+          && self.writeAll(descriptor, UnsafeRawBufferPointer(start: data, count: dataSize))
+      }
     }
     guard didWrite else {
       Log.warning("[\(self.id)] cannot write the rewrite journal, errno: \(errno)")
@@ -110,6 +127,9 @@ extension StoreState {
   }
 
   private static var largestJournalKept: Int { 1 << 18 }
+
+  /// Small journals combine header and data into one write syscall.
+  private static var coalescedJournalWriteLimit: Int { 8_192 }
 
   /// The metadata, then the size of what follows.
   private static var journalHeaderSize: Int { MetaInfo.size + fixed32Size }
