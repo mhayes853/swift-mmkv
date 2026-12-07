@@ -22,7 +22,11 @@ final class MMKVStoreState: Sendable {
     /// cross-process push notification once unlocked.
     var hasPendingExternalPost = false
 
-    mutating func takeExternalPost(including isLocalWrite: Bool) -> Bool {
+    mutating func recordExternalPost(if isLocalWrite: Bool) -> Bool {
+      guard self.deferralDepth == 0 else {
+        if isLocalWrite { self.hasPendingExternalPost = true }
+        return false
+      }
       let shouldPost = isLocalWrite || self.hasPendingExternalPost
       self.hasPendingExternalPost = false
       return shouldPost
@@ -65,7 +69,7 @@ final class MMKVStoreState: Sendable {
       return (registrations.nextIdentifier, wasEmpty)
     }
     if becameActive {
-      self.externalChanges?.setHasListeners(true)
+      self.externalChanges?.listenersChanged()
     }
     return MMKVSubscription { [weak self] in
       guard let self else { return }
@@ -74,7 +78,7 @@ final class MMKVStoreState: Sendable {
         return registrations.listeners.isEmpty
       }
       if becameEmpty {
-        self.externalChanges?.setHasListeners(false)
+        self.externalChanges?.listenersChanged()
       }
     }
   }
@@ -104,12 +108,11 @@ final class MMKVStoreState: Sendable {
   private func notify(_ kind: MMKVStore.ChangeBatch.Kind, postExternal: Bool = true) {
     let isLocalWrite = postExternal && kind.isLocalFileWrite
     let (delivery, shouldPost): (Delivery, Bool) = self.registrations.withLock { registrations in
+      let shouldPost = registrations.recordExternalPost(if: isLocalWrite)
       guard registrations.deferralDepth == 0 else {
         registrations.pending.add(kind)
-        if isLocalWrite { registrations.hasPendingExternalPost = true }
         return (.nothing, false)
       }
-      let shouldPost = registrations.takeExternalPost(including: isLocalWrite)
       guard !registrations.listeners.isEmpty else {
         registrations.pending = ChangeQueue()
         return (.nothing, shouldPost)
@@ -129,14 +132,7 @@ final class MMKVStoreState: Sendable {
   /// any exclusive lock is released, even when this store has no local listeners.
   func markLocalFileWrite() {
     guard self.externalChanges?.postsNotifications == true else { return }
-    let shouldPost = self.registrations.withLock { registrations -> Bool in
-      guard registrations.deferralDepth == 0 else {
-        registrations.hasPendingExternalPost = true
-        return false
-      }
-      return registrations.takeExternalPost(including: true)
-    }
-    if shouldPost {
+    if self.registrations.withLock({ $0.recordExternalPost(if: true) }) {
       self.externalChanges?.postLocalChange()
     }
   }
@@ -192,14 +188,11 @@ final class MMKVStoreState: Sendable {
   /// locked only once, and nothing is allocated unless there are listeners to tell.
   func deliverChanges(afterWritingTo key: String? = nil) {
     let (delivery, shouldPost): (Delivery, Bool) = self.registrations.withLock { registrations in
+      let shouldPost = registrations.recordExternalPost(if: key != nil)
       guard registrations.deferralDepth == 0 else {
-        if let key {
-          registrations.pending.add(.localKeys([key]))
-          registrations.hasPendingExternalPost = true
-        }
+        if let key { registrations.pending.add(.localKeys([key])) }
         return (.nothing, false)
       }
-      let shouldPost = registrations.takeExternalPost(including: key != nil)
       guard !registrations.pending.isEmpty else {
         guard let key, !registrations.listeners.isEmpty else { return (.nothing, shouldPost) }
         return (.batches([], then: .localKeys([key]), registrations.listenerList), shouldPost)

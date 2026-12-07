@@ -230,10 +230,8 @@ extension SwiftEngine {
     self.store.checkContentChanged()
   }
 
-  var externalChangeTarget: ExternalChangeTarget? {
-    self.store.isMultiProcess
-      ? ExternalChangeTarget(fileKey: self.store.fileKey, metaFilePath: self.store.metaFilePath)
-      : nil
+  var externalChangeMetaFilePath: String? {
+    self.store.isMultiProcess ? self.store.metaFilePath : nil
   }
 
   @discardableResult

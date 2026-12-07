@@ -1,13 +1,3 @@
-#if canImport(Darwin)
-  import Darwin
-#elseif canImport(Android)
-  import Android
-#elseif canImport(Glibc)
-  import Glibc
-#elseif canImport(Musl)
-  import Musl
-#endif
-
 /// One shared background thread that polls every subscribed multi-process store whose
 /// configuration enables polling.
 ///
@@ -51,8 +41,7 @@ final class ExternalChangePoller: Sendable {
         check: check
       )
       if !state.hasStartedThread {
-        state.hasStartedThread = true
-        self.startThread()
+        state.hasStartedThread = startDetachedThread { self.runLoop() }
       }
       condition.signal()
       return id
@@ -68,22 +57,7 @@ final class ExternalChangePoller: Sendable {
     }
   }
 
-  private func startThread() {
-    var attr = pthread_attr_t()
-    pthread_attr_init(&attr)
-    pthread_attr_setdetachstate(&attr, Int32(PTHREAD_CREATE_DETACHED))
-    defer { pthread_attr_destroy(&attr) }
-    let context = Unmanaged.passUnretained(self).toOpaque()
-    #if canImport(Darwin)
-      var thread: pthread_t?
-      _ = pthread_create(&thread, &attr, { runPollerThread($0) }, context)
-    #else
-      var thread = pthread_t()
-      _ = pthread_create(&thread, &attr, { runPollerThread($0) }, context)
-    #endif
-  }
-
-  fileprivate func runLoop() {
+  private func runLoop() {
     while true {
       let due: [@Sendable () -> Void] = self.state.withLock { state, condition in
         while state.entries.isEmpty {
@@ -108,10 +82,4 @@ final class ExternalChangePoller: Sendable {
       for check in due { check() }
     }
   }
-}
-
-private func runPollerThread(_ pointer: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {
-  guard let pointer else { return nil }
-  Unmanaged<ExternalChangePoller>.fromOpaque(pointer).takeUnretainedValue().runLoop()
-  return nil
 }

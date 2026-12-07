@@ -15,13 +15,13 @@ struct MonotonicInstant: Comparable, Sendable {
   static let distantFuture = Self(nanoseconds: .max)
 
   static func now() -> Self {
-    var ts = timespec()
     #if canImport(Darwin)
-      clock_gettime(CLOCK_UPTIME_RAW, &ts)
+      Self(nanoseconds: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
     #else
+      var ts = timespec()
       clock_gettime(CLOCK_MONOTONIC, &ts)
+      return Self(nanoseconds: UInt64(ts.tv_sec) * 1_000_000_000 + UInt64(ts.tv_nsec))
     #endif
-    return Self(nanoseconds: UInt64(ts.tv_sec) * 1_000_000_000 + UInt64(ts.tv_nsec))
   }
 
   func advanced(byNanoseconds delta: UInt64) -> Self {
@@ -37,55 +37,8 @@ struct MonotonicInstant: Comparable, Sendable {
 extension Duration {
   /// This duration in nanoseconds, clamped to `[minimum, Int32.max seconds]`.
   func clampedNanoseconds(minimum: Duration) -> UInt64 {
-    let clamped = max(self, minimum)
-    let (seconds, attoseconds) = clamped.components
-    let maxSeconds = Int64(Int32.max)
-    guard seconds < maxSeconds else { return UInt64(maxSeconds) * 1_000_000_000 }
-    let minComponents = minimum.components
-    let minNanos = max(
-      minComponents.seconds * 1_000_000_000 + minComponents.attoseconds / 1_000_000_000,
-      0
-    )
-    return UInt64(max(seconds * 1_000_000_000 + attoseconds / 1_000_000_000, minNanos))
+    let (seconds, attoseconds) = max(self, minimum).components
+    guard seconds < Int64(Int32.max) else { return UInt64(Int32.max) * 1_000_000_000 }
+    return UInt64(max(seconds * 1_000_000_000 + attoseconds / 1_000_000_000, 0))
   }
-}
-
-/// Initializes `condition` so ``waitOnMonotonicCondition(_:mutex:until:now:)`` uses a monotonic
-/// clock.
-func initializeMonotonicCondition(_ condition: UnsafeMutablePointer<pthread_cond_t>) {
-  #if canImport(Darwin)
-    pthread_cond_init(condition, nil)
-  #else
-    var attr = pthread_condattr_t()
-    pthread_condattr_init(&attr)
-    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC)
-    pthread_cond_init(condition, &attr)
-    pthread_condattr_destroy(&attr)
-  #endif
-}
-
-/// Waits on `condition` (initialized with ``initializeMonotonicCondition(_:)``) with `mutex`
-/// held until `deadline` or a signal.
-func waitOnMonotonicCondition(
-  _ condition: UnsafeMutablePointer<pthread_cond_t>,
-  mutex: UnsafeMutablePointer<pthread_mutex_t>,
-  until deadline: MonotonicInstant,
-  now: MonotonicInstant
-) {
-  let maxSeconds = UInt64(Int32.max)
-  #if canImport(Darwin)
-    let waitNanos =
-      deadline.nanoseconds > now.nanoseconds ? deadline.nanoseconds - now.nanoseconds : 1
-    let seconds = min(waitNanos / 1_000_000_000, maxSeconds)
-    let nanos = seconds == maxSeconds ? 0 : waitNanos % 1_000_000_000
-    var relative = timespec(tv_sec: Int(seconds), tv_nsec: Int(nanos))
-    _ = pthread_cond_timedwait_relative_np(condition, mutex, &relative)
-  #else
-    let clamped = min(deadline.nanoseconds, maxSeconds * 1_000_000_000)
-    var absolute = timespec(
-      tv_sec: Int(clamped / 1_000_000_000),
-      tv_nsec: Int(clamped % 1_000_000_000)
-    )
-    _ = pthread_cond_timedwait(condition, mutex, &absolute)
-  #endif
 }

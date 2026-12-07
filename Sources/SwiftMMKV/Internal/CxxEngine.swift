@@ -251,7 +251,7 @@ extension CxxEngine {
   }
 
   /// Automatic external change watching is only supported on the Swift engine for now.
-  var externalChangeTarget: ExternalChangeTarget? { nil }
+  var externalChangeMetaFilePath: String? { nil }
 
   @discardableResult
   func checkContentChangedIfNeeded(blocking: Bool) -> Bool { false }

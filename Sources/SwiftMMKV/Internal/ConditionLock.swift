@@ -29,15 +29,26 @@ struct ConditionLock<Value: ~Copyable>: ~Copyable {
     }
 
     func wait(until deadline: MonotonicInstant, now: MonotonicInstant) {
-      waitOnMonotonicCondition(self.cond, mutex: self.mutex, until: deadline, now: now)
+      let maxSeconds = UInt64(Int32.max)
+      #if canImport(Darwin)
+        let waitNanos =
+          deadline.nanoseconds > now.nanoseconds ? deadline.nanoseconds - now.nanoseconds : 1
+        let seconds = min(waitNanos / 1_000_000_000, maxSeconds)
+        let nanos = seconds == maxSeconds ? 0 : waitNanos % 1_000_000_000
+        var relative = timespec(tv_sec: Int(seconds), tv_nsec: Int(nanos))
+        _ = pthread_cond_timedwait_relative_np(self.cond, self.mutex, &relative)
+      #else
+        let clamped = min(deadline.nanoseconds, maxSeconds * 1_000_000_000)
+        var absolute = timespec(
+          tv_sec: Int(clamped / 1_000_000_000),
+          tv_nsec: Int(clamped % 1_000_000_000)
+        )
+        _ = pthread_cond_timedwait(self.cond, self.mutex, &absolute)
+      #endif
     }
 
     func signal() {
       _ = pthread_cond_signal(self.cond)
-    }
-
-    func broadcast() {
-      _ = pthread_cond_broadcast(self.cond)
     }
   }
 
@@ -50,7 +61,15 @@ struct ConditionLock<Value: ~Copyable>: ~Copyable {
     self.cond = .allocate(capacity: 1)
     self.storage = .allocate(capacity: 1)
     pthread_mutex_init(self.mutex, nil)
-    initializeMonotonicCondition(self.cond)
+    #if canImport(Darwin)
+      pthread_cond_init(self.cond, nil)
+    #else
+      var attr = pthread_condattr_t()
+      pthread_condattr_init(&attr)
+      pthread_condattr_setclock(&attr, CLOCK_MONOTONIC)
+      pthread_cond_init(self.cond, &attr)
+      pthread_condattr_destroy(&attr)
+    #endif
     self.storage.initialize(to: value)
   }
 

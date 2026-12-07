@@ -12,12 +12,6 @@ import _SwiftMMKVCore
   import Musl
 #endif
 
-/// Identifying information needed to watch a multi-process store for external changes.
-struct ExternalChangeTarget: Sendable {
-  let fileKey: String
-  let metaFilePath: String
-}
-
 /// Cross-process push notifications for one multi-process store.
 ///
 /// On Apple platforms this uses Darwin notifications (`notify_post` / `notify_register_dispatch`),
@@ -38,13 +32,12 @@ final class CrossProcessNotifier: Sendable {
     return StorePaths.metaPath(dataPath: dataPath)
   }
 
-  static func notificationName(forFileKey fileKey: String) -> String {
-    "swiftmmkv.change.\(fileKey)"
+  static func notificationName(for configuration: MMKVConfiguration) -> String {
+    Self.notificationName(forMetaFilePath: Self.metaFilePath(for: configuration))
   }
 
-  static func notificationName(for configuration: MMKVConfiguration) -> String {
-    let fileKey = StorePaths.md5Hex(Self.metaFilePath(for: configuration))
-    return Self.notificationName(forFileKey: fileKey)
+  private static func notificationName(forMetaFilePath metaFilePath: String) -> String {
+    "swiftmmkv.change.\(StorePaths.md5Hex(metaFilePath))"
   }
 
   #if canImport(Darwin)
@@ -63,12 +56,12 @@ final class CrossProcessNotifier: Sendable {
     private let name: String
     private let state = Lock(State())
 
-    init(target: ExternalChangeTarget) {
-      self.name = Self.notificationName(forFileKey: target.fileKey)
+    init(metaFilePath: String) {
+      self.name = Self.notificationName(forMetaFilePath: metaFilePath)
     }
 
     func post() {
-      let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+      let now = MonotonicInstant.now().nanoseconds
       enum Action {
         case postNow
         case scheduleTrailing(UInt64)
@@ -105,7 +98,7 @@ final class CrossProcessNotifier: Sendable {
         guard state.trailingScheduled else { return false }
         state.trailingScheduled = false
         if !closing {
-          state.lastPostNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+          state.lastPostNanos = MonotonicInstant.now().nanoseconds
         }
         return true
       }
@@ -125,8 +118,8 @@ final class CrossProcessNotifier: Sendable {
   #elseif os(Linux) || os(Android)
     private let metaFilePath: String
 
-    init(target: ExternalChangeTarget) {
-      self.metaFilePath = target.metaFilePath
+    init(metaFilePath: String) {
+      self.metaFilePath = metaFilePath
     }
 
     func post() {
@@ -142,7 +135,7 @@ final class CrossProcessNotifier: Sendable {
       InotifyWatcher.shared.add(path: self.metaFilePath, onEvent: onNotification)
     }
   #else
-    init(target: ExternalChangeTarget) {}
+    init(metaFilePath: String) {}
     func post() {}
     func flush(closing: Bool = false) {}
     func subscribe(_ onNotification: @escaping @Sendable () -> Void) -> MMKVSubscription? { nil }
@@ -189,7 +182,7 @@ final class CrossProcessNotifier: Sendable {
         state.nextID = state.nextID == .max ? 1 : state.nextID + 1
         state.handlersByWD[wd, default: [:]][id] = onEvent
         if !state.hasStartedThread {
-          guard self.startThread() else {
+          guard startDetachedThread({ self.runLoop() }) else {
             self.removeLocked(wd: wd, id: id, from: &state)
             return nil
           }
@@ -202,9 +195,7 @@ final class CrossProcessNotifier: Sendable {
     }
 
     private func remove(wd: Int32, id: UInt64) {
-      self.state.withLock { state in
-        self.removeLocked(wd: wd, id: id, from: &state)
-      }
+      self.state.withLock { self.removeLocked(wd: wd, id: id, from: &$0) }
     }
 
     private func removeLocked(wd: Int32, id: UInt64, from state: inout State) {
@@ -222,74 +213,48 @@ final class CrossProcessNotifier: Sendable {
       }
     }
 
-    private func startThread() -> Bool {
-      var attr = pthread_attr_t()
-      pthread_attr_init(&attr)
-      pthread_attr_setdetachstate(&attr, Int32(PTHREAD_CREATE_DETACHED))
-      defer { pthread_attr_destroy(&attr) }
-      let context = Unmanaged.passUnretained(self).toOpaque()
-      var thread = pthread_t()
-      return pthread_create(&thread, &attr, { runInotifyThread($0) }, context) == 0
-    }
-
-    fileprivate func runLoop() {
+    private func runLoop() {
       let fd = self.state.withLock { $0.inotifyFD }
       guard fd >= 0 else { return }
-      let bufferSize = 4096
-      let buffer = UnsafeMutableRawBufferPointer.allocate(
-        byteCount: bufferSize,
-        alignment: MemoryLayout<inotify_event>.alignment
-      )
-      defer { buffer.deallocate() }
       let headerSize = MemoryLayout<inotify_event>.size
-
-      while true {
-        let bytesRead = read(fd, buffer.baseAddress, bufferSize)
-        if bytesRead < 0 {
-          if errno == EINTR { continue }
-          break
-        }
-        if bytesRead == 0 { break }
-
-        var triggeredWDs = Set<Int32>()
-        var overflowed = false
-        var offset = 0
-        while offset + headerSize <= bytesRead {
-          let event = buffer.loadUnaligned(fromByteOffset: offset, as: inotify_event.self)
-          let step = headerSize + Int(event.len)
-          guard step >= headerSize, offset <= bytesRead - step else { break }
-          offset += step
-
-          if event.mask & UInt32(IN_Q_OVERFLOW) != 0 {
-            overflowed = true
-          } else if event.mask & Self.watchMask != 0 {
-            triggeredWDs.insert(event.wd)
+      withUnsafeTemporaryAllocation(
+        byteCount: 4096,
+        alignment: MemoryLayout<inotify_event>.alignment
+      ) { buffer in
+        while true {
+          let bytesRead = read(fd, buffer.baseAddress, buffer.count)
+          if bytesRead < 0 {
+            if errno == EINTR { continue }
+            break
           }
-        }
+          if bytesRead == 0 { break }
 
-        guard overflowed || !triggeredWDs.isEmpty else { continue }
-        let handlers: [@Sendable () -> Void] = self.state.withLock { state in
-          if overflowed {
-            return state.handlersByWD.values.flatMap(\.values)
-          }
-          var result = [@Sendable () -> Void]()
-          for wd in triggeredWDs {
-            if let wdHandlers = state.handlersByWD[wd] {
-              result.append(contentsOf: wdHandlers.values)
+          var triggeredWDs = Set<Int32>()
+          var overflowed = false
+          var offset = 0
+          while offset + headerSize <= bytesRead {
+            let event = buffer.loadUnaligned(fromByteOffset: offset, as: inotify_event.self)
+            let step = headerSize + Int(event.len)
+            guard step >= headerSize, offset <= bytesRead - step else { break }
+            offset += step
+
+            if event.mask & UInt32(IN_Q_OVERFLOW) != 0 {
+              overflowed = true
+            } else if event.mask & Self.watchMask != 0 {
+              triggeredWDs.insert(event.wd)
             }
           }
-          return result
-        }
-        for handler in handlers {
-          handler()
+
+          guard overflowed || !triggeredWDs.isEmpty else { continue }
+          let handlers: [@Sendable () -> Void] = self.state.withLock { state in
+            if overflowed {
+              return state.handlersByWD.values.flatMap(\.values)
+            }
+            return triggeredWDs.compactMap { state.handlersByWD[$0]?.values }.flatMap { $0 }
+          }
+          for handler in handlers { handler() }
         }
       }
     }
-  }
-
-  private func runInotifyThread(_ pointer: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {
-    guard let pointer else { return nil }
-    Unmanaged<InotifyWatcher>.fromOpaque(pointer).takeUnretainedValue().runLoop()
-    return nil
   }
 #endif

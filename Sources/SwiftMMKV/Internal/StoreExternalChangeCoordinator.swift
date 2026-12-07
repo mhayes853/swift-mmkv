@@ -34,11 +34,12 @@ final class StoreExternalChangeCoordinator: Sendable {
     engine: any MMKVEngine,
     configuration: MMKVConfiguration.ExternalChanges
   ) {
-    guard let target = engine.externalChangeTarget else { return nil }
+    guard let metaFilePath = engine.externalChangeMetaFilePath else { return nil }
     guard configuration.usesNotifications || configuration.pollInterval != nil else { return nil }
     self.engine = engine
     self.pollInterval = configuration.pollInterval
-    self.notifier = configuration.usesNotifications ? CrossProcessNotifier(target: target) : nil
+    self.notifier =
+      configuration.usesNotifications ? CrossProcessNotifier(metaFilePath: metaFilePath) : nil
   }
 
   /// Attaches the owning store state before the state is exposed to callers.
@@ -56,8 +57,11 @@ final class StoreExternalChangeCoordinator: Sendable {
     self.notifier?.flush()
   }
 
-  func setHasListeners(_ hasListeners: Bool) {
-    self.update { $0.hasListeners = hasListeners }
+  /// Reconciles active watches with the store's current listener presence.
+  func listenersChanged() {
+    self.update { state in
+      state.hasListeners = state.storeState?.hasListeners ?? false
+    }
   }
 
   func setSuspended(_ isSuspended: Bool) {

@@ -13,9 +13,6 @@
 package final class StoreInstance: Sendable {
   package let id: String
   let path: String
-  /// Stable hash of this store's canonical metadata file path, shared across processes opening
-  /// the same files.
-  package let fileKey: String
   /// Path of this store's `.crc` metadata file.
   package let metaFilePath: String
   package let isMultiProcess: Bool
@@ -26,7 +23,6 @@ package final class StoreInstance: Sendable {
     let state = StoreState(configuration, root: root)
     self.id = state.id
     self.path = state.path
-    self.fileKey = StorePaths.md5Hex(state.crcPath)
     self.metaFilePath = state.crcPath
     self.isMultiProcess = state.isMultiProcess
     self.isReadOnly = state.isReadOnly
@@ -733,23 +729,21 @@ extension StoreInstance {
   @discardableResult
   package func checkContentChangedIfNeeded(blocking: Bool = false) -> Bool {
     guard self.isMultiProcess else { return false }
-    let body:
-      (inout StoreState) -> (
-        Bool,
-        (handler: @Sendable (ContentChange) -> Void, change: ContentChange)?
-      ) = { state in
-        guard !state.needLoadFromFile, state.metaFile.isFileValid,
-          let memory = state.metaFile.memory,
-          !MetaInfo.Summary(reading: memory).describes(state.metaInfo)
-        else {
-          return (false, nil)
-        }
-        state.checkLoadData()
-        state.buildChangeTrackerIfNeeded()
-        return (true, state.takePendingContentChange())
+    func check(_ state: inout StoreState) -> (
+      Bool, (handler: @Sendable (ContentChange) -> Void, change: ContentChange)?
+    ) {
+      guard !state.needLoadFromFile, state.metaFile.isFileValid,
+        let memory = state.metaFile.memory,
+        !MetaInfo.Summary(reading: memory).describes(state.metaInfo)
+      else {
+        return (false, nil)
       }
+      state.checkLoadData()
+      state.buildChangeTrackerIfNeeded()
+      return (true, state.takePendingContentChange())
+    }
     let (didCheck, pending) =
-      blocking ? self.state.withLock(body) : (self.state.tryWithLock(body) ?? (false, nil))
+      blocking ? self.state.withLock(check) : (self.state.tryWithLock(check) ?? (false, nil))
     if let pending {
       pending.handler(pending.change)
     }
