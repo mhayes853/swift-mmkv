@@ -12,7 +12,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 build="${1:-$root/.build}"
 nm="${2:-nm}"
-header="$root/Sources/CSwiftMMKV/include/swiftmmkv.h"
+header="$root/swift/Sources/CSwiftMMKV/include/swiftmmkv.h"
 
 objects=()
 while IFS= read -r object; do objects+=("$object"); done < <(

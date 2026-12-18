@@ -2,64 +2,19 @@
 
 import PackageDescription
 
-// React Native apps link their own copy of MMKV's core through react-native-mmkv, and this
-// package has to be able to sit beside it during a migration. Every symbol the vendored core
-// defines outside a namespace, and the namespaces themselves, are therefore renamed with the
-// preprocessor so that neither copy can be mistaken for the other at link or load time.
-// `Scripts/check-symbols.sh` fails if the core gains a global symbol that is not listed here.
-let renamedCoreSymbols = [
-  "mmkv",
-  "openssl",
-  "MMKV",
-  "MMKVConfig",
-  "_MMKVLogWithLevel",
-  "g_currentLogLevel",
-  "g_handler",
-  "g_instanceDic",
-  "g_instanceLock",
-  "g_realRootDir",
-  "g_rootDir",
-  "t_status",
-  "ashmemMMKVPathWithID",
-  "crcPathWithPath",
-  "filename",
-  "getFileModifyTimeInMS",
-  "legacyMmapedKVKey",
-  "mappedKVPathWithID",
-  "mmapedKVKey",
-  "onMMKVCRCCheckFail",
-  "onMMKVFileLengthError",
-  "tryMigrateLegacyMMKVFile",
-  "openssl_aes_arm_decrypt",
-  "openssl_aes_arm_encrypt",
-  "openssl_aes_arm_set_decrypt_key",
-  "openssl_aes_arm_set_encrypt_key"
-]
-
-let applePlatforms: [Platform] = [.macOS, .iOS, .tvOS, .watchOS, .visionOS, .macCatalyst]
-
-let coreDefines: [CSetting] =
-  renamedCoreSymbols.map { .define($0, to: "swiftmmkv_\($0)") } + [
-    // On Apple platforms the core defaults to an Objective-C++ build that needs Foundation and
-    // manual reference counting. Its POSIX build is plain C++ and reads the same files.
-    .define("FORCE_POSIX", .when(platforms: applePlatforms)),
-    // The core's debug assertions abort on something its release build handles: in multi-process
-    // mode, reloading a file that another instance grew before this one first read it. That is
-    // routine when sharing a store, so the assertions are off in every configuration.
-    .define("NDEBUG")
-  ]
-
-let coreTarget: Target = .target(
-  name: "CSwiftMMKVCore",
-  exclude: [
-    "mmkv/LICENSE.TXT",
-    "mmkv.version",
-    // Assembled through `SwiftMMKVAESv8.S`, which enables the instructions it uses.
-    "mmkv/aes/openssl/openssl_aesv8-armx.S"
-  ],
-  cSettings: coreDefines + [.headerSearchPath("mmkv"), .headerSearchPath(".")],
+// What the library needs of C: AES, CFB-128, and MD5, ported from the OpenSSL-derived code MMKV
+// ships, MMKV's CRC-32, and a lock and atomic integers. React Native apps link their own copy of
+// MMKV through react-native-mmkv, and the library has to be able to sit beside it, so every
+// symbol here is prefixed in source. `Scripts/check-symbols.sh` fails if one is not. See its
+// README.md.
+let cryptoTarget: Target = .target(
+  name: "CSwiftMMKVCrypto",
+  path: "swift/Sources/CSwiftMMKVCrypto",
+  exclude: ["LICENSE.TXT", "README.md"],
   linkerSettings: [
+    // For `crc32`, where the CPU has no instructions for it.
     .linkedLibrary("z"),
+    // For the system log, where messages without a handler go.
     .linkedLibrary("log", .when(platforms: [.android]))
   ]
 )
@@ -67,7 +22,7 @@ let coreTarget: Target = .target(
 let libraryTarget: Target = .target(
   name: "SwiftMMKV",
   dependencies: [
-    "CSwiftMMKVCore",
+    "CSwiftMMKVCrypto",
     .target(name: "_SwiftMMKVFoundation", condition: .when(traits: ["Foundation"])),
     .product(name: "Sharing", package: "swift-sharing", condition: .when(traits: ["Sharing"])),
     .product(
@@ -79,6 +34,7 @@ let libraryTarget: Target = .target(
     .product(name: "UUIDV7", package: "swift-uuidv7", condition: .when(traits: ["UUIDV7"])),
     .product(name: "Tagged", package: "swift-tagged", condition: .when(traits: ["Tagged"]))
   ],
+  path: "swift/Sources/SwiftMMKV",
   swiftSettings: [
     .enableExperimentalFeature("Lifetimes"),
     .define("Foundation", .when(traits: ["Foundation"])),
@@ -91,17 +47,24 @@ let libraryTarget: Target = .target(
 
 // Imports FoundationEssentials where the toolchain has it, and all of Foundation elsewhere, so the
 // `Foundation` trait never links more than the package uses.
-let foundationTarget: Target = .target(name: "_SwiftMMKVFoundation")
+let foundationTarget: Target = .target(
+  name: "_SwiftMMKVFoundation",
+  path: "swift/Sources/_SwiftMMKVFoundation"
+)
 
 // The header of the package's C interface, which other languages bind to. It is a target of its
 // own because the Swift that implements it has to import it.
-let cInterfaceHeaderTarget: Target = .target(name: "CSwiftMMKV")
+let cInterfaceHeaderTarget: Target = .target(
+  name: "CSwiftMMKV",
+  path: "swift/Sources/CSwiftMMKV"
+)
 
 // Implements `swiftmmkv.h` with `@c @implementation`, so the compiler checks every function here
 // against its declaration in the header.
 let cInterfaceTarget: Target = .target(
   name: "SwiftMMKVC",
-  dependencies: ["CSwiftMMKV", "SwiftMMKV"]
+  dependencies: ["CSwiftMMKV", "SwiftMMKV"],
+  path: "swift/Sources/SwiftMMKVC"
 )
 
 let testTarget: Target = .testTarget(
@@ -121,6 +84,8 @@ let testTarget: Target = .testTarget(
     .product(name: "UUIDV7", package: "swift-uuidv7", condition: .when(traits: ["UUIDV7"])),
     .product(name: "Tagged", package: "swift-tagged", condition: .when(traits: ["Tagged"]))
   ],
+  path: "swift/Tests/SwiftMMKVTests",
+  exclude: ["Upstream/MANIFEST.md"],
   swiftSettings: [
     .enableExperimentalFeature("Lifetimes"),
     .define("Foundation", .when(traits: ["Foundation"])),
@@ -129,6 +94,17 @@ let testTarget: Target = .testTarget(
     .define("UUIDV7", .when(traits: ["UUIDV7"])),
     .define("Tagged", .when(traits: ["Tagged"]))
   ]
+)
+
+// Tests of the library's internals under `swift/Sources/SwiftMMKV/Core`: the files, their format,
+// and the locks that share them with other processes. `Fixtures` holds stores written by MMKV's
+// C++ core, which `Reference/Sources/GenerateFixtures` writes.
+let coreTestTarget: Target = .testTarget(
+  name: "SwiftMMKVCoreTests",
+  dependencies: ["CSwiftMMKVCrypto", "SwiftMMKV"],
+  path: "swift/Tests/SwiftMMKVCoreTests",
+  resources: [.copy("Fixtures")],
+  swiftSettings: [.enableExperimentalFeature("Lifetimes")]
 )
 
 let package = Package(
@@ -189,13 +165,13 @@ let package = Package(
     .package(url: "https://github.com/pointfreeco/swift-tagged", from: "0.10.0")
   ],
   targets: [
-    coreTarget,
+    cryptoTarget,
     foundationTarget,
     libraryTarget,
     cInterfaceHeaderTarget,
     cInterfaceTarget,
-    testTarget
+    testTarget,
+    coreTestTarget
   ],
-  swiftLanguageModes: [.v6],
-  cxxLanguageStandard: .cxx20
+  swiftLanguageModes: [.v6]
 )

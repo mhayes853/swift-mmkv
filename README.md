@@ -1,7 +1,8 @@
 # swift-mmkv
 
-A Swift wrapper around the C++ core of [MMKV](https://github.com/Tencent/MMKV), Tencent's
-memory-mapped key-value store, for native apps on Apple platforms and Android.
+A Swift implementation of [MMKV](https://github.com/Tencent/MMKV), Tencent's memory-mapped
+key-value store, for native apps on Apple platforms and Android. It reads and writes the files
+MMKV does, and shares them with MMKV the way MMKV's own processes share them.
 
 It exists for teams moving an app from React Native to native code. A store written by
 [react-native-mmkv](https://github.com/mrousavy/react-native-mmkv) can be read and written from
@@ -35,8 +36,8 @@ targets: [
 ]
 ```
 
-The package needs Swift 6.3 or later. Consumers do not need C++ interoperability: the core is
-reached through a C interface.
+The package needs Swift 6.3 or later. It is written in Swift, with a little C for AES and
+checksums, so it needs neither C++ interoperability nor a C++ standard library.
 
 ## Values
 
@@ -120,11 +121,17 @@ struct UserID: MMKVValue {
 An integer that a `Double` cannot hold exactly, which starts beyond 2 to the power of 53, is not
 stored, and a stored number that is not a whole number reads as `nil`.
 
-Raw bytes are read through a `RawSpan` without this package copying them:
+Raw bytes are read through a `RawSpan` without being copied, straight out of the mapped file
+when the store is not encrypted:
 
 ```swift
 let count = store.withBytes(forKey: "avatar") { $0.byteCount }
 ```
+
+The body runs with the store's lock held, so that nothing moves the bytes under it. It must not
+use the store, which stops the process, and it should be short, because other threads that use
+the store wait for it. To keep the bytes, read the key as `[UInt8]`, or copy them into a buffer
+with `copyBytes(forKey:into:)`.
 
 `set(unsafeBytes:forKey:)` and `withUnsafeBytes(forKey:)` do the same with an
 `UnsafeRawBufferPointer`, for handing bytes to and from C.
@@ -263,7 +270,7 @@ observable as one:
 store.keys(underKey: "settings")  // ["settings.theme", "settings.sync.isEnabled"]
 
 let subscription = store.subscribe(underKey: "settings") { batch in
-  print("changed:", batch.keys)  // only the keys at or under "settings"
+  // A batch names only the keys at or under "settings".
   settings = try? batch.decode(Settings.self, fromKeysUnder: "settings")
 }
 ```
@@ -611,29 +618,48 @@ try directory.restoreAllStores(from: backups)
 
 ```swift
 let subscription = store.subscribe { batch in
-  for key in batch.keys {
-    print("changed:", key, batch.value(forKey: key, as: String.self) ?? "removed")
+  switch batch.kind {
+  case .localKeys(let keys): upload(keys)
+  case .externalKeys(let keys): refresh(keys)
+  case .wholeStore(.closed): stopObserving()
+  case .wholeStore: reloadEverything()
   }
-  if batch.isExternal { print("changed by another process or copy of MMKV") }
 }
 subscription.cancel()
 ```
 
-A listener is given one batch for each operation that changes the store. An operation is one
-call, or everything the body of a `withExclusiveLock` does, so a body that writes three keys is
-one batch of three, delivered after all three are written. `keys` holds the keys that were
-written or removed through this package in this process, each once.
+A listener is given one batch for each change, and a batch is one of three kinds:
 
-`isExternal` says another process, or another copy of MMKV, changed the store. Such a change
-carries no keys, so any key may have changed. A store only notices one when it is next used or
-when `checkForExternalChanges()` is called.
+- `localKeys` holds the keys one operation set or removed through this package, in this process,
+  each once. An operation is one call, or everything the body of a `withExclusiveLock` does, so
+  a body that writes three keys is one batch of three, delivered after all three are written.
+- `externalKeys` holds the keys another process, or another copy of MMKV, set or removed. A
+  multi-process store watches for external changes automatically while it has listeners—using push notifications between `swift-mmkv` instances (Darwin notifications on
+  Apple platforms and `inotify` on Linux and Android) and lock-free metadata polling (every
+  250 ms by default) for other writers such as `react-native-mmkv`. Configure this with
+  `MMKVConfiguration.externalChanges` (`.default`, `.notificationsOnly`,
+  `.polling(every:notifications:)`, or `.manual`). The changes noticed together come as one
+  batch, before the batch of any operation that noticed them.
+- `wholeStore` says any key may read differently, with a reason: an external change whose keys
+  the store couldn't tell (`.externalChange`), or the store being resumed, restored from a
+  backup, or closed. Closing gives the last batch a listener receives.
+
+A multi-process store tells which keys another process changed. It starts once something
+subscribes to it, since telling takes a fingerprint of each value: the value itself when it is
+at most seven bytes, and a 64-bit hash of it otherwise. The keys are read from what the other
+process wrote to the files, so that process can run this package, react-native-mmkv, or any
+other copy of MMKV.
+
+`isExternal` says whether the change came from elsewhere, and `hasChangeCandidate(forKey:)` and
+`hasChangeCandidates(underKey:)` whether a batch may have changed a key, or the keys under a
+prefix: it names them, or is a whole-store batch.
 
 A batch reads the store it came from, with `value(forKey:as:)`, `value(for:)` for any kind of
 [typed key](#typed-keys), and `decode` for `Codable` values. Each read gives what the store
 holds when it is made, which is what the operation wrote unless something has written since.
 
 `subscribe(forKey:)` and `subscribe(underKey:)` give the batches that may have changed one key,
-or the keys under a prefix, with `keys` narrowed to those:
+or the keys under a prefix, with their keys narrowed to those:
 
 ```swift
 let subscription = store.subscribe(forKey: "token") { batch in
@@ -664,12 +690,13 @@ for try await settings in store.values(forKey: "settings", as: Settings.self, wi
 ```
 
 `changes` gives the same batches as an `AsyncSequence`, the counterpart of `subscribe(_:)`. A
-consumer that falls behind misses no key, but receives the batches that are waiting as one, with
-each key once.
+consumer that falls behind misses no key, but receives the batches that are waiting merged by
+kind: one of local keys and one of external keys, each key once, and one whole-store batch for
+each reason. A waiting whole-store batch takes the place of waiting external keys.
 
 ```swift
 for await batch in store.changes {
-  print("changed:", batch.keys)
+  print("changed:", batch.kind)
 }
 ```
 
@@ -696,8 +723,8 @@ let subscription = store.subscribe(forKeys: ["width", "height"], as: Double.self
 
 The decoding form, `subscribe(forKeys:as:with:)`, gives each key a `Result` of its own.
 
-Both can deliver the value they last delivered. They run whenever the key is written, even with
-the same value, and on every external change, which does not say which keys it touched. To see
+Both can deliver the value they last delivered. They run whenever the key is written, here or
+elsewhere, even with the same value, and on every whole-store change. To see
 only actual changes, drop the repeats, for instance with `removeDuplicates()` from
 [swift-async-algorithms](https://github.com/apple/swift-async-algorithms).
 
@@ -806,8 +833,8 @@ While a store is suspended:
 Resuming notifies listeners with `.external`, so sequences and shared state read the store again.
 A single-process store takes no file lock, so suspending one does nothing.
 
-With the `Foundation` trait, `MMKVSuspensionController` does this as the app enters the background
-and returns to the foreground. Retain it for as long as the stores are in use:
+With the `Foundation` trait, `MMKVSuspensionController` handles this for an app. Retain it for as
+long as the stores are in use:
 
 ```swift
 let suspension = MMKVSuspensionController(stores: [store], observing: .application)
@@ -825,16 +852,22 @@ WindowGroup {
 The controller and the modifiers take several stores at once, either listed or as any sequence:
 `.mmkvSuspension(settings, session)` or `.mmkvSuspension(stores)`.
 
+The stores stay usable in the background. Each read or write there runs inside an expiring
+activity (`ProcessInfo.performExpiringActivity`), which keeps the app running until it has
+released the lock. Operations that follow one another closely share one activity, which ends about
+a second after the last of them, so a burst of writes asks the system once. When the app's
+background time runs out, the controller suspends the stores, and it resumes them when the app
+returns to the foreground. In the foreground, operations run as they always do.
+
 Things to know:
 
-- The stores stay usable while the app is only inactive, as it is under the app switcher, because
-  a suspended store turns reads away too.
-- Anything the app does after entering the background is turned away, including writes made by
-  its own handling of that event. Save state before then, or drive the suspension yourself with
+- An operation the system will not keep the app running for is turned away, as if the store were
+  suspended. This happens once the app's background time is nearly used up.
+- An app launched in the background never enters the background, so the controller leaves its
+  stores unprotected. Suspend them when that work is done, or drive the suspension yourself with
   `MMKVSuspensionController(stores:)` and `setActive(_:)`, or with
   `.mmkvSuspension(store, isActive:)`.
-- An app launched in the background starts with its stores usable, and never enters the
-  background. Suspend the stores when that work is done.
+- A manual controller only suspends and resumes. It keeps nothing running.
 - On macOS there is nothing to observe, so only the manual forms are available.
 
 ## File protection
@@ -1131,7 +1164,7 @@ either way. The trait does not need the `Foundation` trait.
 ## The C interface
 
 Other languages can use the package through a C interface. The `SwiftMMKVC` product implements
-the functions that [`swiftmmkv.h`](Sources/CSwiftMMKV/include/swiftmmkv.h) declares, and the
+the functions that [`swiftmmkv.h`](swift/Sources/CSwiftMMKV/include/swiftmmkv.h) declares, and the
 header documents each of them.
 
 A binding in another language uses the same interface as one library.
@@ -1212,15 +1245,18 @@ the header declares is implemented.
 - File protection is tested by reading the class of a store's files back, on macOS and the iOS
   simulator. What a locked device does with those files has not been checked on one.
 
-## The vendored core
+## MMKV's C++ core
 
-`Sources/CSwiftMMKVCore/mmkv` is an unmodified copy of MMKV's `Core` directory, under MMKV's
-BSD 3-Clause license (see `LICENSE.TXT` there). Everything this package changes about it is done
-from `Package.swift` and the files beside it. To update it:
+The library links no C++. `Reference/` is a package of its own that holds an unmodified copy of
+MMKV's `Core` directory (v2.4.3), under MMKV's BSD 3-Clause license, which the library is held
+to:
 
 ```sh
-Scripts/vendor-mmkv.sh v2.4.3
-swift build && Scripts/check-symbols.sh
+swift test --package-path Reference          # the library against the C++ core
+cd Benchmarks && swift package benchmark     # and timed against it
 ```
 
-`check-symbols.sh` fails if the new version defines a global symbol that is not yet renamed.
+See [`Reference/README.md`](Reference/README.md) for what its tests cover, how to update the
+copy, and how to write the fixture files the library's own tests read. How the library came to
+replace the C++ core, and where it differs from it on purpose, is in
+[`Docs/swift-core-migration.md`](Docs/swift-core-migration.md).

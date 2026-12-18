@@ -9,8 +9,8 @@
 #
 # The library is built for release and without Foundation, which the C interface does not use.
 # No Linux has the Swift runtime, so on Linux the library carries it. Linking it also needs
-#   Linux   stdc++, z, m, pthread and dl
-#   macOS   c++ and z, and the Swift runtime of the system in /usr/lib/swift
+#   Linux   z, m, pthread and dl, and stdc++, which the Swift runtime is written against
+#   macOS   z, and the Swift runtime of the system in /usr/lib/swift
 # which a shared library asks for by itself, and a static one leaves to whoever links it.
 set -euo pipefail
 
@@ -41,7 +41,7 @@ swift build "${arguments[@]}" --product "$product" >&2
 built="$(swift build "${arguments[@]}" --show-bin-path)"
 
 mkdir -p "$output"
-cp "$root/Sources/CSwiftMMKV/include/swiftmmkv.h" "$output/swiftmmkv.h"
+cp "$root/swift/Sources/CSwiftMMKV/include/swiftmmkv.h" "$output/swiftmmkv.h"
 
 if [ "$kind" = shared ] && [ "$system" = Darwin ]; then
   library="$output/libswiftmmkv.dylib"
