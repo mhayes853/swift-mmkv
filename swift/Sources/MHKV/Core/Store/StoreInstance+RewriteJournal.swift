@@ -6,6 +6,8 @@
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 // Keeping a store whose process stops while its file is being rewritten. The C++ core has nothing
@@ -110,6 +112,7 @@ extension StoreState {
     }
     self.metaInfo.moveToSequence(original.sequence)
     self.metaInfo.writeSequence(to: meta)
+    self.metaFile.didChange(0..<MetaInfo.size)
     guard self.metaFile.syncToDrive() else { return nil }
     return RewriteJournal(original: original, size: Self.journalHeaderSize + dataSize)
   }
@@ -120,6 +123,7 @@ extension StoreState {
     guard self.metaFile.syncToDrive(), let meta = self.metaFile.memory else { return false }
     self.metaInfo.moveToSequence(self.metaInfo.sequence &+ 1)
     self.metaInfo.writeSequence(to: meta)
+    self.metaFile.didChange(0..<MetaInfo.size)
     return self.metaFile.syncToDrive()
   }
 
@@ -128,6 +132,8 @@ extension StoreState {
   mutating func finishRewrite(_ journal: RewriteJournal) -> Bool {
     guard self.commitRewrite() else {
       journal.original.write(to: self.metaFile.memory!)
+      self.metaFile.didChange(0..<MetaInfo.size)
+      self.writeBackChanges()
       self.invalidateLoad()
       return false
     }
@@ -229,8 +235,10 @@ extension StoreState {
     journal.withUnsafeBytes {
       data.copyMemory(from: $0.baseAddress! + Self.journalHeaderSize, byteCount: dataSize)
     }
+    self.file.didChange(0..<dataSize)
     guard self.file.syncToDrive() else { return .failed }
     journalMeta.write(to: meta)
+    self.metaFile.didChange(0..<MetaInfo.size)
     self.metaInfo = journalMeta
     guard self.commitRewrite() else { return .failed }
     return .recovered

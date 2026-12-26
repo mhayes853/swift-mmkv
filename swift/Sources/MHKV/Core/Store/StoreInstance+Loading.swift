@@ -6,6 +6,8 @@
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 // Loading a store's files and noticing changes made by other processes, from MMKV_IO.cpp.
@@ -330,6 +332,8 @@ extension StoreState {
       self.metaInfo.version = MetaInfo.Version.actualSize
       self.metaInfo.flags = 0
       self.metaInfo.write(to: self.metaFile.memory!)
+      self.metaFile.didChange(0..<MetaInfo.size)
+      self.writeBackChanges()
     }
     if self.metaInfo.version >= MetaInfo.Version.flag {
       if self.enableKeyExpire && self.enableCompareBeforeSet {
@@ -339,6 +343,8 @@ extension StoreState {
     } else if self.metaInfo.flags != 0 {
       self.metaInfo.flags = 0
       self.metaInfo.write(to: self.metaFile.memory!)
+      self.metaFile.didChange(0..<MetaInfo.size)
+      self.writeBackChanges()
     }
   }
 

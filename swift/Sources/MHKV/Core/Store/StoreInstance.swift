@@ -1081,6 +1081,7 @@ extension StoreState {
       self.metaInfo.lastActualSize = size
       self.metaInfo.lastCRCDigest = self.crcDigest
       self.metaInfo.writeLastConfirmed(to: self.metaFile.memory!)
+      self.metaFile.didChange(0..<MetaInfo.size)
     }
     return self.metaFile.syncToDrive()
   }

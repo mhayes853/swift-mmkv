@@ -129,7 +129,7 @@ import Testing
 
   @Test func `Writes Through The Mapping Reach The File`() throws {
     let path = temporaryFile()
-    let file = MemoryFile(path: path, isReadOnly: false, isMayflyFD: true)
+    var file = MemoryFile(path: path, isReadOnly: false, isMayflyFD: true)
     for (index, byte) in [UInt8](arrayLiteral: 4, 5, 6).enumerated() {
       file.memory!.storeBytes(of: byte, toByteOffset: index, as: UInt8.self)
     }

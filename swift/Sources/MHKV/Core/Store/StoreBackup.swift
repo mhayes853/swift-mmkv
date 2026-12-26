@@ -6,6 +6,8 @@
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 // A backup is an ordinary store. Capture the source under its own lock, then release it
@@ -364,10 +366,12 @@ extension StoreState {
     snapshot.data.withUnsafeBytes {
       data.copyMemory(from: $0.baseAddress!, byteCount: $0.count)
     }
+    self.file.didChange(0..<snapshot.data.count)
     guard self.file.syncToDrive() else { return false }
     var replacement = snapshot.metadata
     replacement.moveToSequence(journal.original.sequence)
     replacement.write(to: meta)
+    self.metaFile.didChange(0..<MetaInfo.size)
     self.metaInfo = replacement
     return self.finishRewrite(journal)
   }
