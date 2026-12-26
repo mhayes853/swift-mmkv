@@ -4,7 +4,7 @@
 > This README is currently slop.
 
 A Swift implementation of [MMKV](https://github.com/Tencent/MMKV), Tencent's memory-mapped
-key-value store, for native apps on Apple platforms and Android. It reads and writes the files
+key-value store, for native apps on Apple platforms and Android, and for WebAssembly. It reads and writes the files
 MMKV does, and shares them with MMKV the way MMKV's own processes share them.
 
 It exists for teams moving an app from React Native to native code. A store written by
@@ -1315,6 +1315,29 @@ The interface is written with `@c` and `@implementation`, so the compiler checks
 against the header. `Scripts/check-c-interface.sh` checks the other direction, that everything
 the header declares is implemented.
 
+## WebAssembly
+
+The package builds for WebAssembly with the
+[Swift SDKs for WASI](https://www.swift.org/documentation/articles/wasm-getting-started.html). The
+API is the same, and a store's files have the same format as everywhere else, except that they are
+a multiple of 64 KB rather than of the usual page size.
+
+```sh
+swift build --swift-sdk swift-6.3.3-RELEASE_wasm --target MHKV
+```
+
+- WASI cannot map a file into memory, so a store keeps a copy of its file in memory. Each write
+  goes to the file before the call returns, and writes only the bytes that changed: the data
+  first, then the metadata that describes it. A process that stops in between loses the last write
+  at most. As elsewhere, `sync()` is what makes a write survive a power loss.
+- `.multiProcess` is unavailable, because WASI has no file locks. Using it does not compile, and in
+  the C interface `mhkv_store_open` returns `MHKV_INVALID_ARGUMENT` for `MHKV_MODE_MULTI_PROCESS`.
+  Only one instance of a module may have a store open.
+- `.opportunistic` compaction needs a background thread. Without one, which is how the Swift SDK
+  builds, the store compacts when a write runs out of room, as `.onDemand` does.
+- Every call is synchronous, so the host's file system has to be as well. In a browser that means
+  a worker.
+
 ## Platforms
 
 | Platform | Status |
@@ -1323,6 +1346,7 @@ the header declares is implemented.
 | iOS, tvOS, watchOS, visionOS devices | Built |
 | Android (arm64, x86_64) | Built |
 | Linux | Expected to work, not yet built or tested |
+| WebAssembly (WASI) | Built |
 
 ## Known gaps
 
