@@ -110,7 +110,7 @@ struct CodedOutput {
 
   /// Writes `bytes` preceded by their length, as `writeData` and `writeString` do.
   mutating func writeData(_ bytes: UnsafeRawBufferPointer) throws(CodingError) {
-    guard bytes.count <= Int(UInt32.max) else { throw .outOfSpace }
+    guard bytes.count <= maximumDataSize else { throw .outOfSpace }
     try self.requireSpace(pbRawVarint32Size(UInt32(bytes.count)) + bytes.count)
     self.position += writeVarintUnchecked(UInt64(bytes.count), to: self.base + self.position)
     self.writeRawDataUnchecked(bytes)

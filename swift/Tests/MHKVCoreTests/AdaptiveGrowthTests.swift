@@ -48,7 +48,12 @@ import Testing
     #expect(Growth.adaptive(upTo: -1) == .default)
     #expect(Growth.adaptive(upTo: pageSize - 1) == .default)
     #expect(Growth.adaptive(upTo: 3 * pageSize - 1) == .adaptive(upTo: 2 * pageSize))
-    #expect(Growth.adaptive(upTo: .max).adaptiveLimit == Int(UInt32.max) + 1 - pageSize)
+    let largest = Growth.adaptive(upTo: .max).adaptiveLimit
+    #expect(largest > 0 && largest % pageSize == 0)
+    #expect(UInt32(exactly: largest) != nil)
+    #if _pointerBitWidth(_64)
+      #expect(largest == Int(UInt32.max) + 1 - pageSize)
+    #endif
   }
 
   @Test func `The First Open Selects Growth Independently Of Compaction`() throws {

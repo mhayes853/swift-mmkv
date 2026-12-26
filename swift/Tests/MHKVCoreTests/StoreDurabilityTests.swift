@@ -238,6 +238,36 @@ import Testing
     #expect(makeStore(root: root, isMultiProcess: false).int32(forKey: "original") == 42)
   }
 
+  // Before version 3 of the metadata, the size of the data is the data file's first four bytes, and
+  // a load still tries it when the metadata's does not match the data.
+  @Test(arguments: [MetaInfo.Version.randomIV, MetaInfo.Version.flag])
+  func `Sizes That No File Can Hold Are Turned Down`(version: UInt32) throws {
+    let root = temporaryDirectory()
+    let original = makeStore(root: root, isMultiProcess: false)
+    #expect(original.set(.int32(42), forKey: "original", expiresInSeconds: 0))
+    original.sync()
+
+    var data = try readFile(atPath: "\(root)/store")
+    data.replaceSubrange(0..<4, with: [255, 255, 255, 255])
+    var meta = try readFile(atPath: "\(root)/store.crc")
+    meta.withUnsafeMutableBytes { bytes in
+      var info = MetaInfo(reading: bytes.baseAddress!)
+      info.version = version
+      info.actualSize = .max
+      info.lastActualSize = .max
+      info.write(to: bytes.baseAddress!)
+    }
+    let damaged = temporaryDirectory()
+    try writeFile(data, atPath: "\(damaged)/store")
+    try writeFile(meta, atPath: "\(damaged)/store.crc")
+
+    #expect(StoreSnapshot(paths: StorePaths(id: "store", root: damaged)) == nil)
+    let store = makeStore(root: damaged, isMultiProcess: false)
+    #expect(store.count == 0)
+    #expect(store.set(.int32(1), forKey: "new", expiresInSeconds: 0))
+    #expect(makeStore(root: damaged, isMultiProcess: false).int32(forKey: "new") == 1)
+  }
+
   @Test(arguments: [false, true])
   func `What Was Synced Survives Losing What Was Written Afterwards`(
     releaseBeforeSync: Bool

@@ -56,8 +56,8 @@ extension StoreState {
     if !hasExpireFlag {
       let time = Self.expirationTime(after: expiredInSeconds)
       let maximumMigrationSize = min(
-        Int(UInt32.max),
-        Int(UInt32.max) - pbRawVarint32Size(UInt32.max) + itemSizeHolderSize
+        maximumDataSize,
+        maximumDataSize - pbRawVarint32Size(UInt32.max) + itemSizeHolderSize
       )
       var prospectiveSize = itemSizeHolderSize
       for key in self.keysInRecordOrder() {
