@@ -6,6 +6,8 @@
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 // Operations on a store's files that do not open it, from MMKV::checkExist, MMKV::removeStorage,

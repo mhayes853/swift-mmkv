@@ -1,3 +1,5 @@
+import CMHKVCrypto
+
 #if canImport(Darwin)
   import Darwin
 #elseif canImport(Android)
@@ -6,6 +8,8 @@
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 /// The system calls the library makes on files, gathered so that tests can make any of them
@@ -36,10 +40,15 @@ struct FileSystem: Sendable {
   var unlink: @Sendable (_ path: String) -> Int32
 
   func syncDirectory(_ path: String) -> Bool {
-    let fd = self.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)
-    guard fd >= 0 else { return false }
-    defer { _ = self.close(fd) }
-    return self.flushToDrive(fd) == 0
+    #if os(WASI)
+      // WASI cannot flush a directory: hosts refuse to, or have nothing that corresponds to it.
+      return true
+    #else
+      let fd = self.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)
+      guard fd >= 0 else { return false }
+      defer { _ = self.close(fd) }
+      return self.flushToDrive(fd) == 0
+    #endif
   }
 
   func writeAll(_ descriptor: Int32, _ bytes: UnsafeRawBufferPointer) -> Bool {
@@ -187,10 +196,14 @@ func fileNames(inDirectoryAtPath path: String) -> [String]? {
   defer { closedir(stream) }
   var names = [String]()
   while let entry = readdir(stream) {
-    let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
-      String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
-    }
-    names.append(name)
+    #if os(WASI)
+      names.append(String(cString: mhkv_dirent_name(entry)))
+    #else
+      let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
+        String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+      }
+      names.append(name)
+    #endif
   }
   return names
 }

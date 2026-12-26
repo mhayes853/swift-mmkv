@@ -8,6 +8,8 @@ import CMHKVCrypto
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 // MMKV's inter-process locks, from InterProcessLock.h, InterProcessLock.cpp, and

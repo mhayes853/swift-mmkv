@@ -8,6 +8,8 @@ import CMHKVCrypto
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 /// Where MMKV keeps a store's files, from `encodeFilePath`, `mappedKVPathWithID`,
