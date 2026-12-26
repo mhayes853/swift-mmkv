@@ -209,6 +209,39 @@ jobs:
       - name: Check WebAssembly and Linux read each other's stores
         run: Scripts/test-wasm-interop.sh "$SWIFT_SDK"
 
+  test-browser:
+    name: WebAssembly (in a browser)
+    runs-on: ubuntu-latest
+    container: swift:6.3.3
+    env:
+      SWIFT_SDK: swift-6.3.3-RELEASE_wasm
+    defaults:
+      run:
+        working-directory: Examples/Browser
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install the Swift SDK for WebAssembly
+        run: |
+          swift sdk install \
+            "https://download.swift.org/swift-6.3.3-release/wasm-sdk/swift-6.3.3-RELEASE/$SWIFT_SDK.artifactbundle.tar.gz" \
+            --checksum cabfa08b73bb8ac783927ecd15fa386e99d0c139c5f232445067bcf58379cae7
+
+      - name: Build
+        run: ./build.sh "$SWIFT_SDK"
+
+      - name: Install Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Test
+        run: npm test
+
   build-android:
     name: Android (aarch64)
     runs-on: ubuntu-latest
