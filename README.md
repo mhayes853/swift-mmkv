@@ -1337,6 +1337,12 @@ swift build --swift-sdk swift-6.3.3-RELEASE_wasm --target MHKV
   builds, the store compacts when a write runs out of room, as `.onDemand` does.
 - Every call is synchronous, so the host's file system has to be as well. In a browser that means
   a worker.
+- Every trait works. `Sharing` also needs `-Xcc -D_WASI_EMULATED_SIGNAL -Xcc
+  -D_WASI_EMULATED_MMAN` on the command line, for a dependency of swift-sharing that imports
+  Foundation's C headers.
+
+`Scripts/test-wasm.sh swift-6.3.3-RELEASE_wasm` runs the tests under
+[Wasmtime](https://wasmtime.dev). Tests that need a file lock or another thread are skipped.
 
 ## Platforms
 
@@ -1346,7 +1352,7 @@ swift build --swift-sdk swift-6.3.3-RELEASE_wasm --target MHKV
 | iOS, tvOS, watchOS, visionOS devices | Built |
 | Android (arm64, x86_64) | Built |
 | Linux | Expected to work, not yet built or tested |
-| WebAssembly (WASI) | Built |
+| WebAssembly (WASI) | Built and tested, under Wasmtime |
 
 ## Known gaps
 
