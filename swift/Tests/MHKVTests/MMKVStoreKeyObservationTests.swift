@@ -51,7 +51,7 @@ import Testing
     #expect(recorder.all == [nil])
   }
 
-  @Test
+  @Test(.needsFileLocks)
   func `Delivers The Value Again After A Change Made Outside The Store`() throws {
     let (other, store) = try makeLinkedStores(mode: .multiProcess)
     let recorder = ValueRecorder<String?>()
@@ -162,7 +162,7 @@ import Testing
     #expect(await task.value == 1)
   }
 
-  @Test
+  @Test(.needsFileLocks)
   func `Follows A Change Made Outside The Store Once It Is Noticed`() async throws {
     let (other, store) = try makeLinkedStores(mode: .multiProcess)
     var values = store.values(forKey: "username", as: String.self).makeAsyncIterator()

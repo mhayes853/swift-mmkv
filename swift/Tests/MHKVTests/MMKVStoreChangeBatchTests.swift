@@ -125,7 +125,7 @@ extension MMKVStore.DefaultedCodedKey where Value == Int {
     subscription.cancel()
   }
 
-  @Test func `An External Change Is A Batch Of Its Own`() throws {
+  @Test(.needsFileLocks) func `An External Change Is A Batch Of Its Own`() throws {
     let (first, second) = try makeLinkedStores(mode: .multiProcess)
     first.set("initial", forKey: "a")
     _ = second.value(forKey: "a", as: String.self)
@@ -197,7 +197,9 @@ extension MMKVStore.DefaultedCodedKey where Value == Int {
     subscription.cancel()
   }
 
-  @Test func `A Key's Batch Hears Of An External Change It Cannot Rule Out`() throws {
+  @Test(.needsFileLocks) func `A Key's Batch Hears Of An External Change It Cannot Rule Out`()
+    throws
+  {
     let (first, second) = try makeLinkedStores(mode: .multiProcess)
     first.set("initial", forKey: "b")
     _ = second.value(forKey: "b", as: String.self)

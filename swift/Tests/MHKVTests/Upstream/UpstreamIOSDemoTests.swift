@@ -102,7 +102,7 @@ import Testing
 
   // MARK: - Instances
 
-  @Test func `Opening One Store Concurrently From Many Threads`() throws {
+  @Test(.needsThreads) func `Opening One Store Concurrently From Many Threads`() throws {
     // Upstream: MMKVDemoTests.mm testConcurrentGetAndAutoCleanupOwnershipHandoff
     let rootDirectory = temporaryRootDirectory()
     let seed = try makeStore(id: "auto_cleanup_handoff_test", rootDirectory: rootDirectory)

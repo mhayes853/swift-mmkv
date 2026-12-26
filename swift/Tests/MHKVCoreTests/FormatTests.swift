@@ -355,7 +355,7 @@ import Testing
     #expect(StorePaths.normalizedRoot(root + "/missing/deeper") == canonical + "/missing/deeper")
 
     let link = temporaryDirectory() + "/link"
-    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: root)
+    try createSymbolicLink(at: link, toDirectory: root)
     #expect(StorePaths.normalizedRoot(link + "/inside") == canonical + "/inside")
 
     let previous = FileManager.default.currentDirectoryPath

@@ -3,7 +3,7 @@ import MHKV
 import Testing
 
 @Suite struct MMKVStoreSuspensionTests {
-  @Test func `A Suspended Store Turns Reads And Writes Away`() throws {
+  @Test(.needsFileLocks) func `A Suspended Store Turns Reads And Writes Away`() throws {
     let store = try makeStore(mode: .multiProcess)
     store.set("blob", forKey: "username")
     #expect(!store.isSuspended)
@@ -31,7 +31,7 @@ import Testing
     #expect(store.set("other", forKey: "username"))
   }
 
-  @Test func `Suspending Twice And Resuming Twice Has No Further Effect`() throws {
+  @Test(.needsFileLocks) func `Suspending Twice And Resuming Twice Has No Further Effect`() throws {
     let store = try makeStore(mode: .multiProcess)
     store.suspend()
     store.suspend()
@@ -50,7 +50,7 @@ import Testing
     #expect(store["key", as: String.self] == "value")
   }
 
-  @Test func `Stores Over The Same Files Are Suspended Together`() throws {
+  @Test(.needsFileLocks) func `Stores Over The Same Files Are Suspended Together`() throws {
     let rootDirectory = temporaryRootDirectory()
     let first = try makeStore(rootDirectory: rootDirectory, mode: .multiProcess)
     let second = try makeStore(rootDirectory: rootDirectory, mode: .multiProcess)
@@ -66,7 +66,7 @@ import Testing
     #expect(!first.isSuspended)
   }
 
-  @Test func `Throwing Operations Report The Suspension`() throws {
+  @Test(.needsFileLocks) func `Throwing Operations Report The Suspension`() throws {
     let store = try makeStore(mode: .multiProcess)
     try store.encode(1, forKey: "number", with: TextCoder.shared)
     store.suspend()
@@ -85,7 +85,9 @@ import Testing
     #expect(try store.decode(forKey: "number", with: TextCoder.shared) == 1)
   }
 
-  @Test func `An Exclusive Lock Body Runs Without The Lock While Suspended`() throws {
+  @Test(.needsFileLocks) func `An Exclusive Lock Body Runs Without The Lock While Suspended`()
+    throws
+  {
     let store = try makeStore(mode: .multiProcess)
     store.set(1.0, forKey: "count")
     store.suspend()
@@ -100,7 +102,8 @@ import Testing
     #expect(store["count", as: Double.self] == 1)
   }
 
-  @Test func `Suspending Waits For An Operation Under Way On Another Thread`() async throws {
+  @Test(.needsFileLocks, .needsThreads)
+  func `Suspending Waits For An Operation Under Way On Another Thread`() async throws {
     let store = try makeStore(mode: .multiProcess)
     let events = ValueRecorder<String>()
     let (lockTaken, lockTakenContinuation) = AsyncStream.makeStream(of: Void.self)
@@ -125,7 +128,7 @@ import Testing
     #expect(store["key", as: String.self] == "value")
   }
 
-  @Test func `Suspending Inside An Exclusive Lock Does Not Deadlock`() throws {
+  @Test(.needsFileLocks) func `Suspending Inside An Exclusive Lock Does Not Deadlock`() throws {
     let store = try makeStore(mode: .multiProcess)
     store.withExclusiveLock { store in
       store.suspend()
@@ -137,7 +140,8 @@ import Testing
     #expect(store["key", as: String.self] == "value")
   }
 
-  @Test func `Suspending Inside An Exclusive Lock Does Not Wait For A Thread That Wants The Lock`()
+  @Test(.needsFileLocks, .needsThreads)
+  func `Suspending Inside An Exclusive Lock Does Not Wait For A Thread That Wants The Lock`()
     throws
   {
     let store = try makeStore(mode: .multiProcess)
@@ -153,7 +157,8 @@ import Testing
     #expect(store["waited", as: String.self] == written)
   }
 
-  @Test func `Suspending Again Waits For The Lock That The Store Was Suspended Inside`() throws {
+  @Test(.needsFileLocks, .needsThreads)
+  func `Suspending Again Waits For The Lock That The Store Was Suspended Inside`() throws {
     let store = try makeStore(mode: .multiProcess)
     let events = ValueRecorder<String>()
     let suspended = DispatchSemaphore(value: 0)
@@ -175,7 +180,7 @@ import Testing
     #expect(store.isSuspended)
   }
 
-  @Test func `Resuming Ends The Wait Of A Suspension`() throws {
+  @Test(.needsFileLocks, .needsThreads) func `Resuming Ends The Wait Of A Suspension`() throws {
     let store = try makeStore(mode: .multiProcess)
     let suspended = DispatchSemaphore(value: 0)
     let release = DispatchSemaphore(value: 0)
@@ -210,7 +215,7 @@ import Testing
     #expect(!store.isSuspended)
   }
 
-  @Test func `Resuming Tells Listeners To Read Again`() throws {
+  @Test(.needsFileLocks) func `Resuming Tells Listeners To Read Again`() throws {
     let store = try makeStore(mode: .multiProcess)
     store.set(0.5, forKey: "volume")
     let changes = ChangeRecorder()
@@ -232,7 +237,8 @@ import Testing
     keySubscription.cancel()
   }
 
-  @Test func `A Sequence Produces Nothing While Suspended And Catches Up On Resuming`()
+  @Test(.needsFileLocks)
+  func `A Sequence Produces Nothing While Suspended And Catches Up On Resuming`()
     async throws
   {
     let (other, store) = try makeLinkedStores(mode: .multiProcess)
@@ -246,7 +252,7 @@ import Testing
     #expect(await values.next() == .some(0.8))
   }
 
-  @Test func `A Decoding Sequence Survives A Suspension`() async throws {
+  @Test(.needsFileLocks) func `A Decoding Sequence Survives A Suspension`() async throws {
     let store = try makeStore(mode: .multiProcess)
     try store.encode(1, forKey: "number", with: TextCoder.shared)
     store.suspend()

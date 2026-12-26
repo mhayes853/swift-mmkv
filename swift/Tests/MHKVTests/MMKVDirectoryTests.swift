@@ -141,7 +141,11 @@ import Testing
     let store = try makeStore(id: "store", rootDirectory: rootDirectory)
     store.set("value", forKey: "key")
     let linkPath = temporaryRootDirectory() + "/link"
-    try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: rootDirectory)
+    // A relative path, because WASI hosts turn down a link to an absolute one.
+    try FileManager.default.createSymbolicLink(
+      atPath: linkPath,
+      withDestinationPath: "../" + (rootDirectory as NSString).lastPathComponent
+    )
     let linked = MMKVDirectory(path: linkPath)
 
     expectError(.storeIsOpen) {

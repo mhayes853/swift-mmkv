@@ -123,7 +123,7 @@
       #expect(try store.value(for: .lives) == 5)
     }
 
-    @Test func `A Rejected Write Is Reported As A Save Error`() throws {
+    @Test(.needsFileLocks) func `A Rejected Write Is Reported As A Save Error`() throws {
       let store = try makeStore(mode: .multiProcess)
       @Shared(.mmkv(.count, store: store)) var count = 0
 

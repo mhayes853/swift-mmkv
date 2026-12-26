@@ -91,7 +91,7 @@ extension MMKVStore.DefaultedCodedKey where Value == Int {
     #expect(try store.value(for: .count) == 7)
   }
 
-  @Test func `Throws While The Store Is Suspended`() throws {
+  @Test(.needsFileLocks) func `Throws While The Store Is Suspended`() throws {
     let store = try makeStore(mode: .multiProcess)
     try store.set(1, for: .count)
     store.suspend()
@@ -152,7 +152,7 @@ extension MMKVStore.DefaultedCodedKey where Value == Int {
     subscription.cancel()
   }
 
-  @Test func `Delivers A Failure While The Store Is Suspended`() throws {
+  @Test(.needsFileLocks) func `Delivers A Failure While The Store Is Suspended`() throws {
     let store = try makeStore(mode: .multiProcess)
     try store.set(1, for: .count)
     let recorder = ValueRecorder<Result<Int?, any Error>>()

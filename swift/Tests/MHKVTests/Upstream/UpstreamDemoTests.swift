@@ -35,14 +35,8 @@ import Testing
     #expect(FunctionalTest.write(to: store).allSatisfy { $0 })
     #expect(FunctionalTest.remove(from: store).allSatisfy { $0 })
     let files = try copyFiles(of: store, in: rootDirectory, to: "testReadOnly")
-    for path in [files.dataPath, files.metadataPath] {
-      try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: path)
-    }
-    defer {
-      for path in [files.dataPath, files.metadataPath] {
-        try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
-      }
-    }
+    try files.setPermissions(0o444)
+    defer { try? files.setPermissions(0o644) }
 
     let readOnly = try makeStore(
       id: "testReadOnly",
@@ -62,7 +56,7 @@ import Testing
     #expect(files.isValid())
   }
 
-  @Test
+  @Test(.needsFileLocks)
   func `A Read Only Store Without Files Reads Nothing`() throws {
     // Upstream: demo.cpp testReadonlyCrash
     let rootDirectory = temporaryRootDirectory() + "/mmkv_readonly"
@@ -134,7 +128,7 @@ import Testing
 
   // MARK: - File sizes
 
-  @Test
+  @Test(.needsFileLocks)
   func `A Value That Exactly Fills The First Page Survives A Trim`() throws {
     // Upstream: demo.cpp cornetSizeTest
     let rootDirectory = temporaryRootDirectory()
@@ -165,7 +159,7 @@ import Testing
     #expect(reopened.value(forKey: "key", as: [UInt8].self) == value)
   }
 
-  @Test
+  @Test(.needsFileLocks)
   func `Setting And Removing A Sixteenth Of A Page Keeps The File Valid`() throws {
     // Upstream: demo.cpp fastRemoveCornetSizeTest
     let rootDirectory = temporaryRootDirectory()

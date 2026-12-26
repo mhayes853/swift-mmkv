@@ -241,7 +241,7 @@ private let settings = Settings(
     subscription.cancel()
   }
 
-  @Test func `Throws While The Store Is Suspended`() throws {
+  @Test(.needsFileLocks) func `Throws While The Store Is Suspended`() throws {
     let store = try makeStore(mode: .multiProcess)
     store.suspend()
 
@@ -549,7 +549,7 @@ private let settings = Settings(
     }
   }
 
-  @Test func `Throws While The Store Is Suspended`() throws {
+  @Test(.needsFileLocks) func `Throws While The Store Is Suspended`() throws {
     let store = try makeStore(mode: .multiProcess)
     store.suspend()
 
@@ -611,7 +611,7 @@ private let settings = Settings(
     )
   }
 
-  @Test func `Is Empty While The Store Is Suspended`() throws {
+  @Test(.needsFileLocks) func `Is Empty While The Store Is Suspended`() throws {
     let store = try makeStore(mode: .multiProcess)
     store.set("value", forKey: "a.x")
     store.suspend()
@@ -711,7 +711,7 @@ private let settings = Settings(
     subscription.cancel()
   }
 
-  @Test func `Runs For An External Change`() throws {
+  @Test(.needsFileLocks) func `Runs For An External Change`() throws {
     let store = try makeStore(mode: .multiProcess)
     let recorder = ValueRecorder<Int>()
     let subscription = store.subscribe(underKey: "settings") { _ in recorder.record(0) }
@@ -836,7 +836,9 @@ private let settings = Settings(
     subscription.cancel()
   }
 
-  @Test func `Delivers The Value Again After A Change Made Outside The Store`() throws {
+  @Test(.needsFileLocks) func `Delivers The Value Again After A Change Made Outside The Store`()
+    throws
+  {
     let (other, store) = try makeLinkedStores(mode: .multiProcess)
     let recorder = ValueRecorder<Settings?>()
     let subscription = store.subscribe(fromKeysUnder: "settings", as: Settings.self) {
@@ -863,7 +865,7 @@ private let settings = Settings(
     #expect(recorder.all == [nil])
   }
 
-  @Test func `A Suspended Store Is A Failure Until It Resumes`() throws {
+  @Test(.needsFileLocks) func `A Suspended Store Is A Failure Until It Resumes`() throws {
     let store = try makeStore(id: "subscribe-from-keys-suspended", mode: .multiProcess)
     try store.encode(settings, intoKeysUnder: "settings")
     store.suspend()
@@ -974,7 +976,9 @@ private let settings = Settings(
     #expect(try await second.next() == .some(settings))
   }
 
-  @Test func `Follows A Change Made Outside The Store Once It Is Noticed`() async throws {
+  @Test(.needsFileLocks) func `Follows A Change Made Outside The Store Once It Is Noticed`()
+    async throws
+  {
     let (other, store) = try makeLinkedStores(mode: .multiProcess)
     var values = store.values(fromKeysUnder: "settings", as: Settings?.self).makeAsyncIterator()
     #expect(try await values.next() == .some(nil))
@@ -1028,7 +1032,7 @@ private let settings = Settings(
     #expect(code == .storeIsClosed)
   }
 
-  @Test func `Produces Nothing While The Store Is Suspended`() async throws {
+  @Test(.needsFileLocks) func `Produces Nothing While The Store Is Suspended`() async throws {
     let store = try makeStore(id: "values-from-keys-suspended", mode: .multiProcess)
     try store.encode(settings, intoKeysUnder: "settings")
     store.suspend()

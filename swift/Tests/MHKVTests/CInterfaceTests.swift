@@ -97,7 +97,7 @@ import Testing
     #expect(try makeStore(id: "shared", rootDirectory: directory)["username"] == "blob")
   }
 
-  @Test(arguments: [MHKV_MODE_SINGLE_PROCESS, MHKV_MODE_MULTI_PROCESS], [false, true])
+  @Test(arguments: mhkv_mode.available, [false, true])
   func `Conflicting Access Fails Even After The Last Handle Is Destroyed`(
     mode: mhkv_mode,
     isReadOnly: Bool
@@ -143,10 +143,18 @@ import Testing
     #expect(mhkv_store_open(configuration, &handle) == MHKV_INVALID_ARGUMENT)
     #expect(handle == nil)
 
-    mhkv_configuration_set_mode(configuration, MHKV_MODE_MULTI_PROCESS)
+    mhkv_configuration_set_mode(configuration, MHKV_MODE_SINGLE_PROCESS)
     #expect(mhkv_store_open(configuration, &handle) == MHKV_OK)
     #expect(handle != nil)
   }
+
+  #if os(WASI)
+    @Test func `Multi-Process Mode Fails The Open`() {
+      #expect(throws: CStatusError(status: MHKV_INVALID_ARGUMENT)) {
+        try CStore(mode: MHKV_MODE_MULTI_PROCESS) { _ in }
+      }
+    }
+  #endif
 
   @Test func `An Unknown Cipher, Recovery, Or File Protection Fails The Open`() {
     #expect(throws: CStatusError(status: MHKV_INVALID_ARGUMENT)) {
@@ -160,7 +168,7 @@ import Testing
     }
   }
 
-  @Test func `A Store Opens With Each External Changes Configuration`() throws {
+  @Test(.needsFileLocks) func `A Store Opens With Each External Changes Configuration`() throws {
     let valid: [mhkv_external_changes] = [
       MHKV_EXTERNAL_CHANGES_DEFAULT,
       mhkv_external_changes_notifications_only(),
@@ -181,7 +189,7 @@ import Testing
     }
   }
 
-  @Test func `An Invalid External Changes Configuration Fails The Open`() {
+  @Test(.needsFileLocks) func `An Invalid External Changes Configuration Fails The Open`() {
     let invalid: [mhkv_external_changes] = [
       99,
       .max,
@@ -200,7 +208,7 @@ import Testing
     }
   }
 
-  @Test func `An Idle Store Reclaims Space Only When It Was Asked To`() throws {
+  @Test(.needsThreads) func `An Idle Store Reclaims Space Only When It Was Asked To`() throws {
     let idle = try CStore { mhkv_configuration_set_opportunistic_compaction($0, 0.01) }
     defer { idle.destroy() }
     let onDemand = try CStore()
@@ -1005,7 +1013,11 @@ import Testing
     let subscriptions = [
       mhkv_store_subscribe(store.handle, recorder.context, CCallbackRecorder.onChange, nil),
       mhkv_store_subscribe_key(
-        store.handle, composed, keyRecorder.context, CCallbackRecorder.onChange, nil
+        store.handle,
+        composed,
+        keyRecorder.context,
+        CCallbackRecorder.onChange,
+        nil
       )
     ]
     defer { subscriptions.forEach(mhkv_subscription_cancel) }
@@ -1202,7 +1214,7 @@ import Testing
     #expect(recorder.events == ["inner unlocked", "key:a,key:b,key:c"])
   }
 
-  @Test func `Another Thread Waits For The Lock To Be Given Up`() throws {
+  @Test(.needsThreads) func `Another Thread Waits For The Lock To Be Given Up`() throws {
     let store = try CStore()
     defer { store.destroy() }
     let recorder = CCallbackRecorder()
@@ -1237,7 +1249,7 @@ import Testing
     #expect(mhkv_store_contains(store.handle, "flag") == true)
   }
 
-  @Test func `An Unlock Gives Up Nothing That A Locked Body Holds`() throws {
+  @Test(.needsThreads) func `An Unlock Gives Up Nothing That A Locked Body Holds`() throws {
     let store = try CStore()
     defer { store.destroy() }
     let recorder = CCallbackRecorder()
@@ -1264,7 +1276,7 @@ import Testing
     #expect(recorder.events == ["unlocked:false", "body done", "wrote"])
   }
 
-  @Test func `An Unlock Gives Up Nothing That Another Thread Took`() throws {
+  @Test(.needsThreads) func `An Unlock Gives Up Nothing That Another Thread Took`() throws {
     let store = try CStore()
     defer { store.destroy() }
     let recorder = CCallbackRecorder()
@@ -1284,7 +1296,7 @@ import Testing
     #expect(mhkv_store_unlock_exclusive(store.handle) == false)
   }
 
-  @Test func `A Lock On A Suspended Or Closed Store Takes Nothing`() throws {
+  @Test(.needsFileLocks) func `A Lock On A Suspended Or Closed Store Takes Nothing`() throws {
     let store = try CStore(
       id: "lock-\(UUID().uuidString)",
       mode: MHKV_MODE_MULTI_PROCESS
@@ -1479,7 +1491,9 @@ import Testing
     mhkv_subscription_cancel(subscription)
   }
 
-  @Test func `A Change From Outside Reaches The Subscriptions Its Keys Are Under`() throws {
+  @Test(.needsFileLocks) func `A Change From Outside Reaches The Subscriptions Its Keys Are Under`()
+    throws
+  {
     let (first, second) = try makeLinkedStores(mode: .multiProcess)
     let configuration = first.configuration
     let store = try CStore(
@@ -1552,7 +1566,7 @@ import Testing
     mhkv_subscription_cancel(subscription)
   }
 
-  @Test func `Subscriptions Hear Of Changes From Outside`() throws {
+  @Test(.needsFileLocks) func `Subscriptions Hear Of Changes From Outside`() throws {
     let (first, second) = try makeLinkedStores(mode: .multiProcess)
     let configuration = first.configuration
     let store = try CStore(
@@ -1594,7 +1608,8 @@ import Testing
 
   // MARK: - Suspension
 
-  @Test func `A Suspended Store Turns Operations Away Until It Is Resumed`() throws {
+  @Test(.needsFileLocks) func `A Suspended Store Turns Operations Away Until It Is Resumed`() throws
+  {
     let store = try CStore(
       id: "suspension-\(UUID().uuidString)",
       mode: MHKV_MODE_MULTI_PROCESS
@@ -1713,7 +1728,7 @@ import Testing
     #expect(reopened.string(forKey: "name") == "blob")
   }
 
-  @Test func `Closing A Locked Store Closes It Once The Lock Is Given Up`() throws {
+  @Test(.needsThreads) func `Closing A Locked Store Closes It Once The Lock Is Given Up`() throws {
     let directory = temporaryRootDirectory()
     let store = try CStore(id: "settings", directory: directory)
     defer { store.destroy() }

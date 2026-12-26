@@ -138,7 +138,7 @@ import Testing
     #expect(Set(self.batches(recorder)[0]) == Set(self.bytes([composed, decomposed])))
   }
 
-  @Test(arguments: [nil, MMKVConfiguration.Encryption.aes128(key: "secret")])
+  @Test(.needsFileLocks, arguments: [nil, MMKVConfiguration.Encryption.aes128(key: "secret")])
   func `Reports Each Key Another Process Appended`(
     encryption: MMKVConfiguration.Encryption?
   ) async throws {
@@ -165,7 +165,7 @@ import Testing
     #expect(self.bytes(merged.keys) == self.bytes([composed, decomposed, "a"]))
   }
 
-  @Test func `Reports Each Key Another Process Removed In A Rewrite`() throws {
+  @Test(.needsFileLocks) func `Reports Each Key Another Process Removed In A Rewrite`() throws {
     let (other, store) = try makeLinkedStores(mode: .multiProcess)
     other.set(1.0, forKey: self.composed)
     other.set(1.0, forKey: self.decomposed)

@@ -9,6 +9,15 @@ func temporaryDirectory() -> String {
   return directory.path
 }
 
+/// Links to `directory`, another of the test's temporary directories, by a relative path. WASI
+/// hosts turn down a link to an absolute one.
+func createSymbolicLink(at path: String, toDirectory directory: String) throws {
+  try FileManager.default.createSymbolicLink(
+    atPath: path,
+    withDestinationPath: "../" + (directory as NSString).lastPathComponent
+  )
+}
+
 func readFile(atPath path: String) throws -> [UInt8] {
   Array(try Data(contentsOf: URL(fileURLWithPath: path)))
 }
@@ -19,15 +28,19 @@ func writeFile(_ bytes: [UInt8], atPath path: String) throws {
 
 /// Runs `body` on a new thread and waits for its result.
 func onAnotherThread<T: Sendable>(_ body: @escaping @Sendable () -> T) -> T {
-  let result = LockedValue<T?>(nil)
-  let done = DispatchSemaphore(value: 0)
-  Thread {
-    result.set(body())
-    done.signal()
-  }
-  .start()
-  done.wait()
-  return result.get()!
+  #if os(WASI)
+    fatalError("Mark the test as '.needsThreads'.")
+  #else
+    let result = LockedValue<T?>(nil)
+    let done = DispatchSemaphore(value: 0)
+    Thread {
+      result.set(body())
+      done.signal()
+    }
+    .start()
+    done.wait()
+    return result.get()!
+  #endif
 }
 
 /// A value that threads share under a lock.

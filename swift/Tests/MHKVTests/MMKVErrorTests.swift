@@ -58,7 +58,7 @@ import Testing
     )
   }
 
-  @Test func `A Thrown Error's Message Names What It Is About`() throws {
+  @Test(.needsFileLocks) func `A Thrown Error's Message Names What It Is About`() throws {
     let store = try makeStore(id: "settings", mode: .multiProcess)
     store.suspend()
 

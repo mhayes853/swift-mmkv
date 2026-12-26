@@ -3,7 +3,8 @@ import MHKV
 import Testing
 
 @Suite struct MMKVStoreExpiringActivityTests {
-  @Test func `Operations Close Together Share One Activity`() throws {
+  @Test(.needsFileLocks, .needsThreads) func `Operations Close Together Share One Activity`() throws
+  {
     let store = try makeStore(mode: .multiProcess)
     let system = TestActivitySystem()
     store.setExpiringActivity(system.makeActivity())
@@ -22,7 +23,7 @@ import Testing
     #expect(system.startCount == 2)
   }
 
-  @Test func `Operations Inside An Exclusive Lock Join Its Activity`() throws {
+  @Test(.needsFileLocks) func `Operations Inside An Exclusive Lock Join Its Activity`() throws {
     let store = try makeStore(mode: .multiProcess)
     let system = TestActivitySystem()
     store.setExpiringActivity(system.makeActivity())
@@ -35,7 +36,9 @@ import Testing
     #expect(system.startCount == 1)
   }
 
-  @Test func `An Operation The System Will Not Keep Running Is Turned Away`() throws {
+  @Test(.needsFileLocks) func `An Operation The System Will Not Keep Running Is Turned Away`()
+    throws
+  {
     let store = try makeStore(mode: .multiProcess)
     store.set("value", forKey: "key")
     let system = TestActivitySystem()
@@ -50,7 +53,8 @@ import Testing
     #expect(store["key", as: String.self] == "value")
   }
 
-  @Test func `Expiring Suspends The Stores Once No Operation Holds The Lock`() throws {
+  @Test(.needsFileLocks, .needsThreads)
+  func `Expiring Suspends The Stores Once No Operation Holds The Lock`() throws {
     let store = try makeStore(mode: .multiProcess)
     let system = TestActivitySystem()
     store.setExpiringActivity(system.makeActivity { store.suspend() })
@@ -79,7 +83,7 @@ import Testing
     #expect(store["key", as: String.self] == "value")
   }
 
-  @Test func `Removing The Activity Runs Operations Directly`() throws {
+  @Test(.needsFileLocks) func `Removing The Activity Runs Operations Directly`() throws {
     let store = try makeStore(mode: .multiProcess)
     let system = TestActivitySystem()
     let activity = system.makeActivity()

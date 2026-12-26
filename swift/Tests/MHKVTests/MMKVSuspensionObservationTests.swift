@@ -29,7 +29,7 @@
     }
 
     @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *)
-    @Test func `Suspending And Resuming A Store Are Observed`() throws {
+    @Test(.needsFileLocks) func `Suspending And Resuming A Store Are Observed`() throws {
       let store = try makeStore(mode: .multiProcess)
       let changes = Changes()
 
@@ -97,7 +97,9 @@
     }
 
     @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *)
-    @Test func `Closing A Suspended Store Is Observed As No Longer Suspended`() throws {
+    @Test(.needsFileLocks) func `Closing A Suspended Store Is Observed As No Longer Suspended`()
+      throws
+    {
       let store = try makeStore(mode: .multiProcess)
       let changes = Changes()
       store.suspend()
@@ -109,7 +111,8 @@
     }
 
     @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *)
-    @Test func `Closing A Store That Is Not Suspended Is Not Observed As A Suspension`() throws {
+    @Test(.needsFileLocks)
+    func `Closing A Store That Is Not Suspended Is Not Observed As A Suspension`() throws {
       let store = try makeStore(mode: .multiProcess)
       let changes = Changes()
 
@@ -119,7 +122,7 @@
     }
 
     @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *)
-    @Test func `Suspending A Suspended Store Is Not Observed`() throws {
+    @Test(.needsFileLocks) func `Suspending A Suspended Store Is Not Observed`() throws {
       let store = try makeStore(mode: .multiProcess)
       let changes = Changes()
       store.suspend()
@@ -136,7 +139,7 @@
     }
 
     @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *)
-    @Test func `Every Store Over The Same Files Is Observed Together`() throws {
+    @Test(.needsFileLocks) func `Every Store Over The Same Files Is Observed Together`() throws {
       let rootDirectory = temporaryRootDirectory()
       let first = try makeStore(rootDirectory: rootDirectory, mode: .multiProcess)
       let second = try makeStore(rootDirectory: rootDirectory, mode: .multiProcess)
@@ -151,7 +154,7 @@
     }
 
     @available(macOS 15.0, iOS 18.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *)
-    @Test func `Writing A Value Is Not Observed`() throws {
+    @Test(.needsFileLocks) func `Writing A Value Is Not Observed`() throws {
       let store = try makeStore(mode: .multiProcess)
       let changes = Changes()
 

@@ -157,7 +157,7 @@ import Testing
     #expect(small == [7, 7])
   }
 
-  @Test func `Counts The Bytes Of A Value Without Reading Them`() throws {
+  @Test(.needsFileLocks) func `Counts The Bytes Of A Value Without Reading Them`() throws {
     let store = try makeStore(mode: .multiProcess)
     store.set([UInt8]([1, 2, 3]), forKey: "raw")
     store.set("héllo", forKey: "text")
