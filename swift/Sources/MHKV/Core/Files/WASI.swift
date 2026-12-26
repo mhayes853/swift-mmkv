@@ -30,11 +30,6 @@
 
   // MARK: - File locks
 
-  let LOCK_SH: Int32 = 1
-  let LOCK_EX: Int32 = 2
-  let LOCK_NB: Int32 = 4
-  let LOCK_UN: Int32 = 8
-
   /// WASI has no file locks. No store can be opened in multi-process mode there, so the only
   /// locks this pretends to take are those around backing up and restoring a closed store.
   func flock(_ descriptor: Int32, _ operation: Int32) -> Int32 { 0 }
