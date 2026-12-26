@@ -195,7 +195,7 @@ extension StoreState {
     journal.withUnsafeBytes { journal in
       guard journal.count >= Self.journalHeaderSize + fixed32Size else { return }
       journalMeta = MetaInfo(reading: journal.baseAddress!)
-      dataSize = Int(
+      dataSize = storedSize(
         UInt32(littleEndian: journal.loadUnaligned(fromByteOffset: MetaInfo.size, as: UInt32.self))
       )
       guard dataSize >= fixed32Size, journal.count >= Self.journalHeaderSize + dataSize else {

@@ -136,12 +136,12 @@ extension StoreState {
 
   /// The length of a value as written, or `nil` if it cannot be represented (`encodedValueLength`).
   static func encodedValueLength(_ dataLength: Int, isDataHolder: Bool) -> Int? {
-    guard dataLength <= Int(UInt32.max) else { return nil }
+    guard dataLength <= maximumDataSize else { return nil }
     var length = dataLength
     if isDataHolder {
       length += pbRawVarint32Size(UInt32(dataLength))
     }
-    return length <= Int(UInt32.max) ? length : nil
+    return length <= maximumDataSize ? length : nil
   }
 
   struct EncodedEntrySize {
@@ -173,7 +173,7 @@ extension StoreState {
       return nil
     }
     let totalSize = keyValueSize + valueLength
-    guard totalSize <= Int(UInt32.max) else { return nil }
+    guard totalSize <= maximumDataSize else { return nil }
     return EncodedEntrySize(
       keyValueSize: keyValueSize,
       valueLength: valueLength,
@@ -287,7 +287,7 @@ extension StoreState {
 
   /// Whether a record of `size` is within the item size limit (`checkSizeLimit`).
   func checkSizeLimit(_ size: Int) -> Bool {
-    if self.itemSizeLimit != 0 && size > Int(self.itemSizeLimit) {
+    if self.itemSizeLimit != 0 && size > storedSize(self.itemSizeLimit) {
       Log.error(
         "[\(self.id)] itemSizeLimit \(self.itemSizeLimit): ignore value size \(size) too large"
       )
@@ -322,18 +322,17 @@ extension StoreState {
       }
     }
     guard self.checkFileValid(), self.checkWritable(), self.checkDecodable() else { return false }
-    let maximumActualSize = Int(UInt32.max)
-    if newSize > maximumActualSize {
+    if newSize > maximumDataSize {
       return false
     }
-    let exceedsActualSize = self.actualSize > maximumActualSize - newSize
+    let exceedsActualSize = self.actualSize > maximumDataSize - newSize
     let spaceLeft = self.output?.spaceLeft ?? 0
     if newSize >= spaceLeft || self.indexCount == 0 || exceedsActualSize {
       if self.enableKeyExpire {
         self.filterExpiredKeys()
       }
       let prepared = self.prepareEncode()
-      if prepared.totalSize > maximumActualSize - newSize {
+      if prepared.totalSize > maximumDataSize - newSize {
         Log.error(
           "[\(self.id)] reject write exceeding maximum actual size, compacted=\(prepared.totalSize), incoming=\(newSize)"
         )
@@ -430,7 +429,9 @@ extension StoreState {
   /// A denied extension can still compact in place. If remapping failed, the next
   /// operation must reload the store before using its index.
   private mutating func growForCompaction() -> Bool {
-    let target = min(self.file.size * 2, self.adaptiveGrowthLimit)
+    // Written so that doubling cannot overflow. The file is smaller than the limit.
+    let size = self.file.size
+    let target = size > self.adaptiveGrowthLimit / 2 ? self.adaptiveGrowthLimit : size * 2
     if self.file.truncate(to: target) { return true }
     self.file.cleanMayflyFD()
     if self.checkFileValid() { return true }
@@ -732,7 +733,7 @@ extension StoreState {
     guard self.fullWriteback() else { return }
     let oldSize = self.file.size
     var fileSize = oldSize
-    while fileSize > (self.actualSize + fixed32Size) * 2 {
+    while fileSize / 2 > self.actualSize + fixed32Size {
       fileSize /= 2
     }
     fileSize = max(fileSize, self.expectedCapacity)

@@ -328,8 +328,8 @@ struct StoreSnapshot {
     let valid = data.withUnsafeBytes { data in
       let actualSize =
         metaInfo.version >= MetaInfo.Version.actualSize
-        ? Int(metaInfo.actualSize)
-        : Int(UInt32(littleEndian: data.loadUnaligned(as: UInt32.self)))
+        ? storedSize(metaInfo.actualSize)
+        : storedSize(UInt32(littleEndian: data.loadUnaligned(as: UInt32.self)))
       guard actualSize <= data.count - fixed32Size else { return false }
       let contents = UnsafeRawBufferPointer(rebasing: data[fixed32Size..<fixed32Size + actualSize])
       return CRC32.checksum(0, contents) == metaInfo.crcDigest

@@ -591,13 +591,13 @@ extension StoreState {
     guard self.enableKeyExpire else {
       return self.setDataForKey(data, key, isDataHolder: isDataHolder)
     }
-    guard data.count <= Int(UInt32.max) else {
+    guard data.count <= maximumDataSize else {
       Log.error("[\(self.id)] reject value too large to encode: \(data.count)")
       return false
     }
     let encodedLength =
       data.count + (isDataHolder ? pbRawVarint32Size(UInt32(data.count)) : 0) + fixed32Size
-    guard encodedLength <= Int(UInt32.max) else {
+    guard encodedLength <= maximumDataSize else {
       Log.error("[\(self.id)] reject expiring value too large to encode: \(data.count)")
       return false
     }

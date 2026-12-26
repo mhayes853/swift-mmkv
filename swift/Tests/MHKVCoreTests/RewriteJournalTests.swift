@@ -306,6 +306,20 @@ import Testing
     expectRemainingKeys(in: makeStore(root: rewrite.root))
   }
 
+  @Test func `A Journal That Records An Impossible Size Is Ignored`() throws {
+    let rewrite = try Rewrite { _ = $0.removeValues(forKeys: Self.removed) }
+    // The size follows the metadata.
+    var journal = rewrite.journal
+    journal.replaceSubrange(MetaInfo.size..<MetaInfo.size + 4, with: [255, 255, 255, 255])
+    let root = try rewrite.makeFiles(
+      data: rewrite.before.data,
+      meta: rewrite.before.meta,
+      hasJournal: false
+    )
+    try writeFile(journal, atPath: "\(root)/store.journal")
+    expectEveryKey(in: makeStore(root: root))
+  }
+
   @Test func `A Large Journal Is Emptied Once Its Rewrite Ends`() throws {
     let root = temporaryDirectory()
     let store = makeStore(root: root)

@@ -540,7 +540,7 @@ struct DecryptingReader: ~Copyable {
   /// Reads a length and skips that many bytes, as ``CodedInput/readLengthDelimited(exactly:)``
   /// does, without decrypting them.
   mutating func readLengthDelimited() throws(CodingError) -> Range<Int> {
-    let length = Int(try self.readUInt32())
+    let length = storedSize(try self.readUInt32())
     guard length <= self.ciphertext.count - self.position else { throw .invalidLength }
     let start = self.position
     self.position += length

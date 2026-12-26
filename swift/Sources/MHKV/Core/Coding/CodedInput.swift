@@ -139,7 +139,7 @@ struct CodedInput {
   @inline(__always)
   mutating func readLengthDelimited(exactly: Bool = false) throws(CodingError) -> Range<Int>
   {
-    let length = Int(try self.readUInt32())
+    let length = storedSize(try self.readUInt32())
     let remaining = self.size - self.position
     guard exactly ? length == remaining : length <= remaining else { throw .invalidLength }
     let start = self.position

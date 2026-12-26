@@ -16,7 +16,7 @@ public struct MMKVFileMetadata: Equatable, Sendable {
     set { self.info.moveToSequence(newValue) }
   }
 
-  public var actualSize: Int { Int(self.info.actualSize) }
+  public var actualSize: Int { storedSize(self.info.actualSize) }
 
   /// The published record bytes follow the four-byte file header.
   public func matches(_ file: UnsafeRawBufferPointer) -> Bool {

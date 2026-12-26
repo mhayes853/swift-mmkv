@@ -385,7 +385,7 @@ extension StoreState {
     func checkLastConfirmedInfo() {
       guard self.metaInfo.version >= MetaInfo.Version.actualSize else { return }
       // A downgrade to an older MMKV and back writes the size only into the data file.
-      let oldStyleActualSize = Int(
+      let oldStyleActualSize = storedSize(
         UInt32(littleEndian: self.file.memory!.loadUnaligned(as: UInt32.self))
       )
       if oldStyleActualSize != self.actualSize {
@@ -400,7 +400,7 @@ extension StoreState {
           Log.warning("oldStyleActualSize \(oldStyleActualSize) greater than file size \(fileSize)")
         }
       }
-      let lastActualSize = Int(self.metaInfo.lastActualSize)
+      let lastActualSize = storedSize(self.metaInfo.lastActualSize)
       if lastActualSize + fixed32Size <= fileSize {
         let lastCRCDigest = self.metaInfo.lastCRCDigest
         if !loadIfValid(lastActualSize, lastCRCDigest) {
@@ -465,8 +465,8 @@ extension StoreState {
   /// file's header (`readActualSize`).
   func readActualSize() -> Int {
     if self.metaInfo.version >= MetaInfo.Version.actualSize {
-      return Int(self.metaInfo.actualSize)
+      return storedSize(self.metaInfo.actualSize)
     }
-    return Int(UInt32(littleEndian: self.file.memory!.loadUnaligned(as: UInt32.self)))
+    return storedSize(UInt32(littleEndian: self.file.memory!.loadUnaligned(as: UInt32.self)))
   }
 }

@@ -68,11 +68,11 @@ struct FileSystem: Sendable {
     write: systemWrite,
     fileSize: { descriptor in
       var status = stat()
-      return fstat(descriptor, &status) == 0 ? Int(status.st_size) : nil
+      return fstat(descriptor, &status) == 0 ? sizeOfFile(status) : nil
     },
     fileSizeAtPath: { path in
       var status = stat()
-      return stat(path, &status) == 0 ? Int(status.st_size) : nil
+      return stat(path, &status) == 0 ? sizeOfFile(status) : nil
     },
     mmap: systemMmap,
     munmap: systemMunmap,
@@ -88,6 +88,15 @@ struct FileSystem: Sendable {
     flock: systemFlock,
     unlink: systemUnlink
   )
+}
+
+/// The size `status` gives, or `nil`, with `errno` set, if it does not fit in an `Int`.
+private func sizeOfFile(_ status: stat) -> Int? {
+  guard let size = Int(exactly: status.st_size) else {
+    errno = EOVERFLOW
+    return nil
+  }
+  return size
 }
 
 // At file scope these names refer to the C functions, not to the members above.
@@ -141,9 +150,10 @@ struct FileSystem: Sendable {
 /// The memory page size, which MMKV calls `DEFAULT_MMAP_SIZE`: every file is a multiple of it.
 let pageSize = Int(getpagesize())
 
-/// Rounds `value` up to a multiple of `multiple`.
+/// Rounds `value` up to a multiple of `multiple`, or down to the largest one if that would
+/// overflow.
 func roundUp(_ value: Int, toMultipleOf multiple: Int) -> Int {
-  ((value + multiple - 1) / multiple) * multiple
+  (min(value, Int.max - (multiple - 1)) + (multiple - 1)) / multiple * multiple
 }
 
 /// What tells one file from every other, whatever path it is reached by.

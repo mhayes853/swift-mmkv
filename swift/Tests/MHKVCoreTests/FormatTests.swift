@@ -98,6 +98,39 @@ import Testing
       }
   }
 
+  // Where `Int` is 32 bits wide, these lengths do not fit in one.
+  @Test(arguments: [0x7fff_ffff, 0x8000_0000, .max] as [UInt32])
+  func `A Length That No File Can Hold Is Invalid`(length: UInt32) throws {
+    var bytes = [UInt8](repeating: 0, count: 16)
+    try bytes.withUnsafeMutableBytes { buffer throws in
+      var output = CodedOutput(buffer)
+      try output.writeUInt32(length)
+    }
+    bytes.withUnsafeBytes { buffer in
+      var input = CodedInput(buffer)
+      #expect(throws: CodingError.invalidLength) { try input.readLengthDelimited() }
+      var exact = CodedInput(buffer)
+      #expect(throws: CodingError.invalidLength) { try exact.readLengthDelimited(exactly: true) }
+    }
+  }
+
+  @Test func `Sizes From Files Leave Room To Add To Them`() {
+    #expect(storedSize(0) == 0)
+    #expect(storedSize(1_000) == 1_000)
+    #expect(storedSize(.max) >= maximumDataSize)
+    #expect(!storedSize(.max).addingReportingOverflow(keySizeLimit + 128).overflow)
+    #expect(!maximumDataSize.addingReportingOverflow(keySizeLimit + 128).overflow)
+    #expect(UInt32(exactly: maximumDataSize) != nil)
+  }
+
+  @Test func `Rounding Up Does Not Overflow`() {
+    #expect(roundUp(0, toMultipleOf: 4_096) == 0)
+    #expect(roundUp(1, toMultipleOf: 4_096) == 4_096)
+    #expect(roundUp(4_096, toMultipleOf: 4_096) == 4_096)
+    #expect(roundUp(4_097, toMultipleOf: 4_096) == 8_192)
+    #expect(roundUp(.max, toMultipleOf: 4_096) == Int.max - 4_095)
+  }
+
   @Test func `Writes Past The End Throw Without Writing`() {
     var buffer = [UInt8](repeating: 0xaa, count: 3)
     buffer.withUnsafeMutableBytes { buffer in
@@ -131,9 +164,9 @@ import Testing
     }
   }
 
-  // On 64-bit ARM the checksum uses the CRC32 instructions, which must agree with zlib, used
-  // everywhere else, at every alignment and for every length of tail.
-  @Test func `The ARMv8 Instructions Agree With Zlib`() {
+  // Zlib is what MMKV uses, so the CPU's instructions and the tables must agree with it at every
+  // alignment and for every length of tail.
+  @Test func `The Instructions And The Tables Agree With Zlib`() {
     #if arch(arm64)
       #expect(mhkv_crc32_uses_hardware())
     #endif
@@ -144,11 +177,17 @@ import Testing
       for start in 0..<16 {
         for length in [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 63, 64, 65, 127, 1_000, 4_000] {
           let crc = UInt32(truncatingIfNeeded: generator.next())
+          let portable = mhkv_crc32_portable(crc, base + start, length)
           #expect(
-            mhkv_crc32(crc, base + start, length)
-              == mhkv_crc32_zlib(crc, base + start, length),
+            mhkv_crc32(crc, base + start, length) == portable,
             "start \(start), length \(length)"
           )
+          #if !os(WASI)
+            #expect(
+              mhkv_crc32_zlib(crc, base + start, length) == portable,
+              "start \(start), length \(length)"
+            )
+          #endif
         }
       }
     }

@@ -73,15 +73,20 @@ void mhkv_md5_digest(
 
 /// Continues the CRC-32 `crc` over `length` bytes at `data`, as zlib's `crc32` does. Start from 0.
 ///
-/// This uses the ARMv8 CRC32 instructions on 64-bit ARM when the CPU has them, and zlib's `crc32`
-/// everywhere else.
+/// This uses the CPU's instructions on 64-bit ARM and x86 when it has them. Without them it uses
+/// ``mhkv_crc32_portable`` on 64-bit x86 and on WASI, and zlib's `crc32` everywhere else.
 uint32_t mhkv_crc32(uint32_t crc, const uint8_t *_Nullable data, size_t length);
 
-/// Whether ``mhkv_crc32`` uses the ARMv8 CRC32 instructions rather than zlib.
+/// Whether ``mhkv_crc32`` uses the CPU's instructions.
 bool mhkv_crc32_uses_hardware(void);
 
-/// ``mhkv_crc32`` computed with zlib only, so tests can compare it with the instructions.
+/// ``mhkv_crc32`` computed from tables, always available.
+uint32_t mhkv_crc32_portable(uint32_t crc, const uint8_t *_Nullable data, size_t length);
+
+#if !defined(__wasi__)
+/// ``mhkv_crc32`` computed with zlib only, so tests can compare the others with it.
 uint32_t mhkv_crc32_zlib(uint32_t crc, const uint8_t *_Nullable data, size_t length);
+#endif
 
 // A recursive lock built over `os_unfair_lock` on Apple platforms and a non-recursive
 // `pthread_mutex_t` elsewhere, with an atomic owner check for recursion and an in-use flag for

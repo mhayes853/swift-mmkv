@@ -175,7 +175,7 @@ extension MMKVConfiguration {
     ///   growth. The initial capacity and ordinary growth can still exceed this size.
     public static func adaptive(upTo capacity: Int) -> Self {
       // Record offsets are 32-bit. Round down so the mapping stays within the budget.
-      let limit = min(max(0, capacity), Int(UInt32.max))
+      let limit = min(max(0, capacity), maximumDataSize)
       return Self(adaptiveLimit: limit - limit % pageSize)
     }
   }
