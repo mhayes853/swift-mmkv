@@ -131,9 +131,9 @@ import Testing
     }
   }
 
-  // On 64-bit ARM the checksum uses the CRC32 instructions, which must agree with zlib, used
-  // everywhere else, at every alignment and for every length of tail.
-  @Test func `The ARMv8 Instructions Agree With Zlib`() {
+  // Zlib is what MMKV uses, so the CPU's instructions and the tables must agree with it at every
+  // alignment and for every length of tail.
+  @Test func `The Instructions And The Tables Agree With Zlib`() {
     #if arch(arm64)
       #expect(mhkv_crc32_uses_hardware())
     #endif
@@ -144,11 +144,17 @@ import Testing
       for start in 0..<16 {
         for length in [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 63, 64, 65, 127, 1_000, 4_000] {
           let crc = UInt32(truncatingIfNeeded: generator.next())
+          let portable = mhkv_crc32_portable(crc, base + start, length)
           #expect(
-            mhkv_crc32(crc, base + start, length)
-              == mhkv_crc32_zlib(crc, base + start, length),
+            mhkv_crc32(crc, base + start, length) == portable,
             "start \(start), length \(length)"
           )
+          #if !os(WASI)
+            #expect(
+              mhkv_crc32_zlib(crc, base + start, length) == portable,
+              "start \(start), length \(length)"
+            )
+          #endif
         }
       }
     }

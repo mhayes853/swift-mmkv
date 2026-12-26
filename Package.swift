@@ -2,6 +2,12 @@
 
 import PackageDescription
 
+// Every platform but WASI. A setting can name the platforms it is for, but not those it is not for.
+let zlibPlatforms: [Platform] = [
+  .macOS, .macCatalyst, .iOS, .tvOS, .watchOS, .visionOS, .driverKit, .linux, .android, .windows,
+  .openbsd
+]
+
 // What the library needs of C: AES, CFB-128, and MD5, ported from the OpenSSL-derived code MMKV
 // ships, MMKV's CRC-32, and a lock and atomic integers. React Native apps link their own copy of
 // MMKV through react-native-mmkv, and the library has to be able to sit beside it, so every
@@ -12,8 +18,8 @@ let cryptoTarget: Target = .target(
   path: "swift/Sources/CMHKVCrypto",
   exclude: ["LICENSE.TXT", "README.md"],
   linkerSettings: [
-    // For `crc32`, where the CPU has no instructions for it.
-    .linkedLibrary("z"),
+    // For `crc32`, where the CPU has no instructions for it. WASI has no zlib.
+    .linkedLibrary("z", .when(platforms: zlibPlatforms)),
     // For the system log, where messages without a handler go.
     .linkedLibrary("log", .when(platforms: [.android]))
   ]

@@ -1,6 +1,7 @@
 // The CRC-32 MMKV checksums its data with, computed as MMKV v2.4.3 does (`crc32/Checksum.h` and
 // `crc32_armv8.cpp`): with the ARMv8 CRC32 instructions when the CPU has them, and with zlib's
-// `crc32` otherwise.
+// `crc32` otherwise. WASI has no zlib, so there the checksum is computed from tables, which 64-bit
+// x86 also uses for short records.
 //
 // MMKV uses the instructions only on 64-bit ARM Linux and Android, and zlib on Apple platforms.
 // Here they are used on 64-bit ARM Apple platforms too: Apple's zlib takes longer to set up a
@@ -8,6 +9,62 @@
 // same function, and the tests check that they agree.
 
 #include "CMHKVCrypto.h"
+
+#include <pthread.h>
+#include <string.h>
+
+// Slice-by-4 IEEE 802.3 CRC-32 tables (4 KB total, initialized once).
+static uint32_t sliceTables[4][256];
+static pthread_once_t sliceTablesOnce = PTHREAD_ONCE_INIT;
+
+static void initSliceTables(void) {
+  for (uint32_t i = 0; i < 256; ++i) {
+    uint32_t c = i;
+    for (int bit = 0; bit < 8; ++bit) {
+      c = (c & 1) ? (0xedb88320u ^ (c >> 1)) : (c >> 1);
+    }
+    sliceTables[0][i] = c;
+  }
+  for (uint32_t i = 0; i < 256; ++i) {
+    uint32_t c = sliceTables[0][i];
+    for (int t = 1; t < 4; ++t) {
+      c = sliceTables[0][c & 0xff] ^ (c >> 8);
+      sliceTables[t][i] = c;
+    }
+  }
+}
+
+static inline uint32_t sliceBy4Checksum(uint32_t crc, const uint8_t *buf, size_t length) {
+  pthread_once(&sliceTablesOnce, initSliceTables);
+  crc = ~crc;
+  while (length >= 4) {
+    uint32_t word;
+    memcpy(&word, buf, 4);
+    crc ^= word;
+    crc = sliceTables[3][crc & 0xff] ^ sliceTables[2][(crc >> 8) & 0xff]
+        ^ sliceTables[1][(crc >> 16) & 0xff] ^ sliceTables[0][crc >> 24];
+    buf += 4;
+    length -= 4;
+  }
+  while (length--) {
+    crc = sliceTables[0][(crc ^ *buf++) & 0xff] ^ (crc >> 8);
+  }
+  return ~crc;
+}
+
+uint32_t mhkv_crc32_portable(uint32_t crc, const uint8_t *buf, size_t length) {
+  return length == 0 ? crc : sliceBy4Checksum(crc, buf, length);
+}
+
+#if defined(__wasi__)
+
+uint32_t mhkv_crc32(uint32_t crc, const uint8_t *buf, size_t length) {
+  return mhkv_crc32_portable(crc, buf, length);
+}
+
+bool mhkv_crc32_uses_hardware(void) { return false; }
+
+#else
 
 #include <limits.h>
 #include <zlib.h>
@@ -24,9 +81,12 @@ static uint32_t zlibChecksum(uint32_t crc, const uint8_t *buf, size_t length) {
   return (uint32_t)value;
 }
 
+uint32_t mhkv_crc32_zlib(uint32_t crc, const uint8_t *buf, size_t length) {
+  return length == 0 ? crc : zlibChecksum(crc, buf, length);
+}
+
 #if defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__))
 #  include <stdatomic.h>
-#  include <string.h>
 #  if defined(__linux__)
 #    include <sys/auxv.h>
 #    ifndef HWCAP_CRC32
@@ -123,59 +183,13 @@ uint32_t mhkv_crc32(uint32_t crc, const uint8_t *buf, size_t length) {
 
 bool mhkv_crc32_uses_hardware(void) { return hasHardware(); }
 
-uint32_t mhkv_crc32_zlib(uint32_t crc, const uint8_t *buf, size_t length) {
-  return length == 0 ? crc : zlibChecksum(crc, buf, length);
-}
-
 #elif defined(__x86_64__)
 #  include <cpuid.h>
-#  include <pthread.h>
 #  include <smmintrin.h>
 #  include <stdatomic.h>
-#  include <string.h>
 #  include <wmmintrin.h>
 
 #  define TARGET_PCLMUL __attribute__((target("pclmul,sse4.1")))
-
-// Slice-by-4 IEEE 802.3 CRC-32 tables (4 KB total, initialized once) for short records and tails,
-// avoiding zlib PLT overhead on small writes.
-static uint32_t sliceTables[4][256];
-static pthread_once_t sliceTablesOnce = PTHREAD_ONCE_INIT;
-
-static void initSliceTables(void) {
-  for (uint32_t i = 0; i < 256; ++i) {
-    uint32_t c = i;
-    for (int bit = 0; bit < 8; ++bit) {
-      c = (c & 1) ? (0xedb88320u ^ (c >> 1)) : (c >> 1);
-    }
-    sliceTables[0][i] = c;
-  }
-  for (uint32_t i = 0; i < 256; ++i) {
-    uint32_t c = sliceTables[0][i];
-    for (int t = 1; t < 4; ++t) {
-      c = sliceTables[0][c & 0xff] ^ (c >> 8);
-      sliceTables[t][i] = c;
-    }
-  }
-}
-
-static inline uint32_t sliceBy4Checksum(uint32_t crc, const uint8_t *buf, size_t length) {
-  pthread_once(&sliceTablesOnce, initSliceTables);
-  crc = ~crc;
-  while (length >= 4) {
-    uint32_t word;
-    memcpy(&word, buf, 4);
-    crc ^= word;
-    crc = sliceTables[3][crc & 0xff] ^ sliceTables[2][(crc >> 8) & 0xff]
-        ^ sliceTables[1][(crc >> 16) & 0xff] ^ sliceTables[0][crc >> 24];
-    buf += 4;
-    length -= 4;
-  }
-  while (length--) {
-    crc = sliceTables[0][(crc ^ *buf++) & 0xff] ^ (crc >> 8);
-  }
-  return ~crc;
-}
 
 TARGET_PCLMUL static inline __m128i fold128(__m128i x, __m128i k) {
   __m128i lo = _mm_clmulepi64_si128(x, k, 0x00);
@@ -262,10 +276,6 @@ uint32_t mhkv_crc32(uint32_t crc, const uint8_t *buf, size_t length) {
 
 bool mhkv_crc32_uses_hardware(void) { return hasHardware(); }
 
-uint32_t mhkv_crc32_zlib(uint32_t crc, const uint8_t *buf, size_t length) {
-  return length == 0 ? crc : zlibChecksum(crc, buf, length);
-}
-
 #else
 
 uint32_t mhkv_crc32(uint32_t crc, const uint8_t *buf, size_t length) {
@@ -274,8 +284,6 @@ uint32_t mhkv_crc32(uint32_t crc, const uint8_t *buf, size_t length) {
 
 bool mhkv_crc32_uses_hardware(void) { return false; }
 
-uint32_t mhkv_crc32_zlib(uint32_t crc, const uint8_t *buf, size_t length) {
-  return mhkv_crc32(crc, buf, length);
-}
+#endif
 
 #endif
