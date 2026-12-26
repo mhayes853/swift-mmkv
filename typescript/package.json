@@ -6,7 +6,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace=mhkv-core && npm run build --workspace=node-mhkv && npm run build --workspace=react-native-mhkv && npm run build --workspace=mhkv-schema && npm run build --workspace=mhkv-schema-tests && npm run build --workspace=mhkv-zod && npm run build --workspace=mhkv-valibot && npm run build --workspace=mhkv-effect",
+    "build": "npm run build --workspace=mhkv-core && npm run build --workspace=node-mhkv && npm run build --workspace=react-native-mhkv && npm run build --workspace=mhkv-schema && npm run build --workspace=mhkv-schema-tests && npm run build --workspace=mhkv-zod && npm run build --workspace=mhkv-valibot && npm run build --workspace=mhkv-effect && npm run build --workspace=mhkv-jotai",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test:core": "npm run test --workspace=mhkv-core",
     "test:node": "npm run test --workspace=node-mhkv",
@@ -15,11 +15,13 @@
     "test:zod": "npm run test --workspace=mhkv-zod",
     "test:valibot": "npm run test --workspace=mhkv-valibot",
     "test:effect": "npm run test --workspace=mhkv-effect",
-    "test": "npm run test:core && npm run test:node && npm run test:rn && npm run test:schema && npm run test:zod && npm run test:valibot && npm run test:effect"
+    "test:jotai": "npm run test --workspace=mhkv-jotai",
+    "test": "npm run test:core && npm run test:node && npm run test:rn && npm run test:schema && npm run test:zod && npm run test:valibot && npm run test:effect && npm run test:jotai"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
+    "jotai": "^3.1.1",
     "react": "^19.1.0",
     "typescript": "^5.8.3"
   }

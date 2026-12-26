@@ -39,3 +39,17 @@ export function toggleTheme(store: MMKVStore): string {
   return next;
 }
 ```
+
+## Logging from a TypeScript package
+
+Use the store's backend logger so applications can filter or redirect diagnostics
+through the same `log.minimumLevel` and `log.setHandler` they use for native logs.
+
+```ts
+store.log.write('warning', 'my-adapter', 'MMKV rejected the write', 'save');
+```
+
+The handler receives the package name in `file`, the optional operation in
+`functionName`, and `0` in `line`. Without a handler, TypeScript messages go to
+`console.info`, `console.warn`, or `console.error` with a package prefix. Changing
+the settings through one store affects every store using the same backend.

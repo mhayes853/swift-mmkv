@@ -33,8 +33,12 @@ export interface LogMessage {
 }
 
 export interface MMKVLogController {
+  /** Applies to native messages and TypeScript diagnostics on this backend. */
   minimumLevel: LogLevel;
+  /** Pass null to restore the default destinations. */
   setHandler(handler: ((message: LogMessage) => void) | null): void;
+  /** Log a TypeScript diagnostic. The handler receives the package name as file and zero as line. */
+  write(level: LogMessage['level'], source: string, text: string, operation?: string): void;
 }
 
 export interface IntegrityFailure {
@@ -42,22 +46,25 @@ export interface IntegrityFailure {
   readonly kind: IntegrityFailureKind;
 }
 
-export function createLogController(raw: MHKVRaw): MMKVLogController {
-  return {
+// Clients and stores wrapping the same backend share its single log handler.
+const controllers = new WeakMap<MHKVRaw, MMKVLogController>();
+
+export function logControllerFor(raw: MHKVRaw): MMKVLogController {
+  const existing = controllers.get(raw);
+  if (existing) return existing;
+
+  let handler: ((message: LogMessage) => void) | null = null;
+  const controller: MMKVLogController = {
     get minimumLevel(): LogLevel {
       return RAW_TO_LOG_LEVEL.get(raw.mhkv_log_minimum_level()) ?? 'warning';
     },
     set minimumLevel(level: LogLevel) {
       raw.mhkv_log_set_minimum_level(LOG_LEVEL_TO_RAW[level]);
     },
-    setHandler(handler: ((message: LogMessage) => void) | null): void {
-      if (handler === null) {
-        raw.mhkv_log_set_handler(null);
-        return;
-      }
-      raw.mhkv_log_set_handler((msg) => {
+    setHandler(next) {
+      raw.mhkv_log_set_handler(next === null ? null : (msg) => {
         const level = RAW_TO_LOG_LEVEL.get(msg.level) ?? 'warning';
-        handler({
+        next({
           level: level === 'none' ? 'info' : level,
           text: msg.text,
           file: msg.file,
@@ -65,8 +72,23 @@ export function createLogController(raw: MHKVRaw): MMKVLogController {
           line: msg.line,
         });
       });
+      handler = next;
+    },
+    write(level, source, text, operation = '') {
+      if (LOG_LEVEL_TO_RAW[level] < raw.mhkv_log_minimum_level()) return;
+      try {
+        if (handler) {
+          handler({ level, text, file: source, functionName: operation, line: 0 });
+        } else {
+          console[level === 'warning' ? 'warn' : level](`[${source}] ${text}`);
+        }
+      } catch {
+        // A diagnostic must not interrupt the operation that reported it.
+      }
     },
   };
+  controllers.set(raw, controller);
+  return controller;
 }
 
 const RAW_TO_INTEGRITY_FAILURE_KIND = new Map<number, IntegrityFailureKind>([

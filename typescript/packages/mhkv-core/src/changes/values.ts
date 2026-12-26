@@ -1,15 +1,19 @@
-import { KeyCodingError } from '../coding.js';
 import { KEY_READ, type KeyResult, type MMKVKey } from '../keys.js';
 import type { KeyValue } from '../snapshot.js';
 import type { LockResult, MMKVStore } from '../store.js';
 import type { ChangeBatch } from './batch.js';
 import { createSubscriptionAsyncIterable, type ChangesOptions, type Subscription } from './subscription.js';
 
-export function readResult<K extends MMKVKey<any>>(store: MMKVStore, key: K): KeyResult<KeyValue<K>> {
+/** An unavailable store yields the key's missing value, including its default. */
+export function readKey<K extends MMKVKey<any>>(key: K, store?: MMKVStore): KeyValue<K> {
+  return store ? key[KEY_READ](store) : key.defaultValue;
+}
+
+/** Capture a failed read so later changes can still deliver values. */
+export function readKeyResult<K extends MMKVKey<any>>(key: K, store?: MMKVStore): KeyResult<KeyValue<K>> {
   try {
-    return { ok: true, value: key[KEY_READ](store) };
+    return { ok: true, value: readKey(key, store) };
   } catch (error) {
-    if (!(error instanceof KeyCodingError)) throw error;
     return { ok: false, error };
   }
 }

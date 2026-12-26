@@ -8,6 +8,7 @@ shared zero-dependency core and pluggable runtime backends:
 - [`packages/react-native-mhkv`](packages/react-native-mhkv) — React Native (iOS & Android) backend using a pure C++ JSI TurboModule linking `MHKVC`, drop-in compatible with `react-native-mmkv` v4.
 - [`packages/mhkv-zod`](packages/mhkv-zod), [`packages/mhkv-valibot`](packages/mhkv-valibot) and [`packages/mhkv-effect`](packages/mhkv-effect) — optional: typed keys from Zod, Valibot and Effect schemas, objects stored with a key for each field, and stores as Effect services, on any backend.
 - [`packages/mhkv-schema`](packages/mhkv-schema) — what those three share, for writing a package that supports another schema library.
+- [`packages/mhkv-jotai`](packages/mhkv-jotai) — optional JSON storage for Jotai, writable typed atoms and consistent multi-key snapshots, with or without React.
 - [`e2e/react-native`](e2e/react-native) — dedicated Expo/React Native E2E test app.
 
 All backends reach MMKV solely through [`mhkv.h`](../swift/Sources/CMHKV/include/mhkv.h)

@@ -16,6 +16,7 @@
     "mhkv-zod": "file:../../packages/mhkv-zod",
     "mhkv-valibot": "file:../../packages/mhkv-valibot",
     "mhkv-effect": "file:../../packages/mhkv-effect",
+    "mhkv-jotai": "file:../../packages/mhkv-jotai",
     "zod": "^4.6.7",
     "valibot": "^1.6.0",
     "effect": "^4.2.2"

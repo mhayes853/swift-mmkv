@@ -1,0 +1,36 @@
+{
+  "name": "mhkv-jotai",
+  "version": "0.1.0",
+  "description": "Jotai storage, typed atoms and consistent snapshots for mhkv on any backend.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "jotai": "^2.20.3 || ^3.0.0",
+    "mhkv-core": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^21.1.7",
+    "@types/react-dom": "^19.1.0",
+    "jsdom": "^26.1.0",
+    "mhkv-zod": "0.1.0",
+    "node-mhkv": "0.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^4.6.7"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js"
+  }
+}

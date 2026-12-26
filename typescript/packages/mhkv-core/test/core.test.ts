@@ -10,6 +10,7 @@ import {
   Mode,
   MHKV_ABI_VERSION,
   SchemaValidationError,
+  type LogMessage,
   type MMKVKey,
   type MMKVStore,
   type PlainKey,
@@ -339,6 +340,32 @@ function createMockRaw(overrides?: Partial<MHKVRaw>): MHKVRaw {
 test('createMHKV rejects ABI version mismatch', () => {
   const badRaw = createMockRaw({ mhkv_abi_version: () => MHKV_ABI_VERSION + 99 });
   assert.throws(() => createMHKV(badRaw), /ABI version mismatch/);
+});
+
+test('TypeScript diagnostics share a backend’s native handler and minimum level', (t) => {
+  const setHandler = t.mock.fn<MHKVRaw['mhkv_log_set_handler']>();
+  const raw = createMockRaw({ mhkv_log_set_handler: setHandler });
+  const { log } = createMHKV(raw);
+  using store = createMHKV(raw).openTemporary();
+  const messages: LogMessage[] = [];
+  log.setHandler((message) => messages.push(message));
+  const native = setHandler.mock.calls[0]!.arguments[0]!;
+  native({ level: 3, text: 'native', file: 'file', functionName: 'fn', line: 7 });
+  store.log.write('info', 'adapter', 'filtered');
+  store.log.write('warning', 'adapter', 'rejected', 'save');
+  log.minimumLevel = 'none';
+  store.log.write('error', 'adapter', 'muted');
+  assert.deepEqual(messages, [
+    { level: 'error', text: 'native', file: 'file', functionName: 'fn', line: 7 },
+    { level: 'warning', text: 'rejected', file: 'adapter', functionName: 'save', line: 0 },
+  ]);
+
+  const info = t.mock.method(console, 'info', () => {});
+  log.setHandler(null);
+  assert.equal(setHandler.mock.calls[1]!.arguments[0], null);
+  log.minimumLevel = 'info';
+  store.log.write('info', 'adapter', 'visible');
+  assert.deepEqual(info.mock.calls[0]?.arguments, ['[adapter] visible']);
 });
 
 test('typed keys, JSON convenience keys, Standard Schema, and custom coded keys', () => {
@@ -924,6 +951,18 @@ test('update() accepts literals in what the updater returns, and rejects other t
     store.update(key, () => value);
   assert.equal(typeof typesOnly, 'function');
   assert.equal(typeof generic, 'function');
+});
+
+test('a throwing initial listener is detached and never retried as a decode failure', () => {
+  using store = createMHKV(createMockRaw()).openTemporary();
+  const key = Key.json<number>('count');
+  let calls = 0;
+  assert.throws(() => store.subscribeValue(key, () => {
+    calls++;
+    throw new Error('listener failed');
+  }), /listener failed/);
+  store.set(key, 3);
+  assert.equal(calls, 1);
 });
 
 test('snapshots select named values under one lock and coalesce pending reads', async () => {

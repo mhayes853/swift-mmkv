@@ -1,8 +1,11 @@
 import { Effect, Schema } from 'effect';
 import { AtomRegistry, Reactivity } from 'effect/reactivity';
+import { createStore } from 'jotai/vanilla';
+import { atomWithStorage, RESET } from 'jotai/vanilla/utils';
 import { fromStore, schemaFields, schemaKey } from 'mhkv-effect';
 import * as MhkvAtom from 'mhkv-effect/Atom';
 import * as MhkvReactivity from 'mhkv-effect/Reactivity';
+import { atomWithMMKV, atomWithMMKVSnapshot, createMMKVStorage } from 'mhkv-jotai';
 import { valibotFields, valibotKey } from 'mhkv-valibot';
 import { zodFields, zodKey } from 'mhkv-zod';
 import {
@@ -270,6 +273,37 @@ const checks: [name: string, run: () => void][] = [
       } finally {
         registry.dispose();
         raw.close();
+      }
+    },
+  ],
+  [
+    'Jotai storage, typed updates and snapshots follow JSI writes',
+    () => {
+      const store = openTemporary();
+      const ui = createStore();
+      const count = Key.int32('count', { default: 0 });
+      const name = Key.string('name');
+      const counter = atomWithMMKV(count, store);
+      const pair = atomWithMMKVSnapshot({ count, name }, store);
+      const enabled = atomWithStorage('enabled', false, createMMKVStorage(store));
+      const stopPair = ui.sub(pair, () => {});
+      const stopEnabled = ui.sub(enabled, () => {});
+      try {
+        expectEqual(ui.get(counter), 0, 'initial count');
+        store.withExclusiveLock((s) => {
+          s.set(count, 4);
+          s.set(name, 'blob');
+          s.setString('enabled', 'true');
+        });
+        expectEqual(ui.get(enabled), true, 'JSON storage');
+        expectEqual(ui.set(counter, (n) => n + 1), true, 'typed update');
+        expectEqual(ui.get(pair), { count: 5, name: 'blob' }, 'snapshot');
+        expectEqual(ui.set(counter, RESET), true, 'reset');
+        expectEqual(ui.get(pair).count, 0, 'reset to default');
+      } finally {
+        stopEnabled();
+        stopPair();
+        store.close();
       }
     },
   ],
