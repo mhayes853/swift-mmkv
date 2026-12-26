@@ -6,6 +6,8 @@
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 // Encrypted stores, from MMKV's KeyValueHolderCrypt, CodedInputDataCrypt, the encrypted branches

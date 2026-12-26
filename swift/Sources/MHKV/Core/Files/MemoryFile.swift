@@ -6,6 +6,8 @@
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 // A file mapped into memory, from MemoryFile.h and MemoryFile.cpp.
@@ -16,6 +18,10 @@
 /// needs one, as MMKV does for every data file and for the metadata file of a single-process
 /// store. A multi-process store keeps its metadata file open, because its file lock lives on that
 /// descriptor.
+///
+/// WASI cannot map files, so there the memory is a copy of the file. Whoever changes it says so with
+/// ``didChange(_:)``, and ``writeBack()`` writes the changed bytes to the file, whose descriptor
+/// stays open for that.
 ///
 /// Not thread-safe: a store keeps its files in the state its lock owns.
 struct MemoryFile: ~Copyable {
@@ -48,6 +54,11 @@ struct MemoryFile: ~Copyable {
   /// The size of the mapping, which is the file's size when it was last mapped.
   private(set) var size = 0
 
+  #if os(WASI)
+    /// The bytes that hold every change the file does not have yet.
+    private var changedBytes: Range<Int>?
+  #endif
+
   init(
     path: String,
     expectedCapacity: Int = 0,
@@ -57,7 +68,11 @@ struct MemoryFile: ~Copyable {
   ) {
     self.path = path
     self.isReadOnly = isReadOnly
-    self.isMayflyFD = isMayflyFD
+    #if os(WASI)
+      self.isMayflyFD = false
+    #else
+      self.isMayflyFD = isMayflyFD
+    #endif
     self.fileSystem = fileSystem
     self.reloadFromFile(expectedCapacity: expectedCapacity)
   }
@@ -142,6 +157,9 @@ struct MemoryFile: ~Copyable {
     if self.isReadOnly {
       return false
     }
+    #if os(WASI)
+      guard self.writeBack() else { return false }
+    #endif
     let oldSize = self.size
     let size = max(pageSize, roundUp(newSize, toMultipleOf: pageSize))
     self.size = size
@@ -177,12 +195,49 @@ struct MemoryFile: ~Copyable {
     return true
   }
 
+  /// Records that `bytes` of the memory changed. A mapping needs no telling.
+  @inline(__always)
+  mutating func didChange(_ bytes: Range<Int>) {
+    #if os(WASI)
+      let changed = self.changedBytes ?? bytes
+      self.changedBytes =
+        min(changed.lowerBound, bytes.lowerBound)..<max(changed.upperBound, bytes.upperBound)
+    #endif
+  }
+
+  #if os(WASI)
+    /// Writes what changed in the memory to the file.
+    ///
+    /// - Returns: Whether the file has every change. What could not be written stays recorded, so
+    ///   the next call tries again.
+    mutating func writeBack() -> Bool {
+      guard let changedBytes = self.changedBytes else { return true }
+      guard let memory = self.memory else { return false }
+      let bytes = UnsafeRawBufferPointer(
+        start: memory + changedBytes.lowerBound,
+        count: changedBytes.count
+      )
+      let position = off_t(changedBytes.lowerBound)
+      guard self.fileSystem.lseek(self.descriptor, position, SEEK_SET) == position,
+        self.fileSystem.writeAll(self.descriptor, bytes)
+      else {
+        Log.error("fail to write [\(self.path)], errno: \(errno)")
+        return false
+      }
+      self.changedBytes = nil
+      return true
+    }
+  #endif
+
   @discardableResult
-  func msync(synchronously: Bool) -> Bool {
+  mutating func msync(synchronously: Bool) -> Bool {
     if self.isReadOnly {
       return true
     }
     guard let memory = self.memory else { return false }
+    #if os(WASI)
+      guard self.writeBack() else { return false }
+    #endif
     return self.fileSystem.msync(memory, self.size, synchronously ? MS_SYNC : MS_ASYNC) == 0
   }
 
@@ -289,6 +344,9 @@ struct MemoryFile: ~Copyable {
       self.clearMemoryCache()
       return false
     }
+    #if os(WASI)
+      guard self.writeBack() else { return false }
+    #endif
     if let memory = self.memory {
       _ = self.fileSystem.munmap(memory, self.size)
     }
@@ -298,6 +356,10 @@ struct MemoryFile: ~Copyable {
 
   /// Unmaps the file and closes its descriptor (`clearMemoryCache` and `doCleanMemoryCache`).
   mutating func clearMemoryCache() {
+    #if os(WASI)
+      _ = self.writeBack()
+      self.changedBytes = nil
+    #endif
     if let memory = self.memory {
       _ = self.fileSystem.munmap(memory, self.size)
     }

@@ -1,3 +1,5 @@
+import CMHKVCrypto
+
 #if canImport(Darwin)
   import Darwin
 #elseif canImport(Android)
@@ -6,6 +8,8 @@
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 private final class DetachedThreadBox: Sendable {
@@ -31,7 +35,7 @@ func startDetachedThread(_ body: @escaping @Sendable () -> Void) -> Bool {
   defer { pthread_attr_destroy(&attr) }
 
   let box = Unmanaged.passRetained(DetachedThreadBox(body))
-  #if canImport(Darwin)
+  #if canImport(Darwin) || os(WASI)
     var thread: pthread_t?
   #else
     var thread = pthread_t()

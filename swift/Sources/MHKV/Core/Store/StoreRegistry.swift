@@ -6,6 +6,8 @@
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 /// Opens stores, handing back the instance already open for the same files, as MMKV's
@@ -85,7 +87,7 @@ extension StoreConfiguration {
     self.init(
       id: configuration.id.rawValue,
       rootDirectory: configuration.directory.path,
-      isMultiProcess: configuration.mode == .multiProcess,
+      isMultiProcess: configuration.mode.isMultiProcess,
       isReadOnly: configuration.isReadOnly,
       expectedCapacity: max(configuration.expectedCapacity, 0),
       growth: configuration.growth,

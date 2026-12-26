@@ -17,6 +17,13 @@
 #  include <os/lock.h>
 #endif
 
+#if defined(__wasi__)
+#  include <dirent.h>
+#  include <fcntl.h>
+#  include <sys/stat.h>
+#  include <time.h>
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -247,6 +254,32 @@ static inline int64_t mhkv_atomic_load(const int64_t *_Nonnull value) {
 static inline void mhkv_atomic_store(int64_t *_Nonnull value, int64_t new_value) {
   __atomic_store_n(value, new_value, __ATOMIC_SEQ_CST);
 }
+
+#if defined(__wasi__)
+
+// What wasi-libc declares in a way Swift cannot import: macros over casts and shifts, clocks that
+// are the addresses of incomplete structures, and a name of no declared length.
+
+static const int mhkv_o_creat = O_CREAT;
+static const int mhkv_o_directory = O_DIRECTORY;
+static const int mhkv_o_excl = O_EXCL;
+static const int mhkv_o_cloexec = O_CLOEXEC;
+static const mode_t mhkv_s_ifreg = S_IFREG;
+
+static inline const char *_Nonnull mhkv_dirent_name(const struct dirent *_Nonnull entry) {
+  return entry->d_name;
+}
+static inline int mhkv_clock_monotonic(struct timespec *_Nonnull time) {
+  return clock_gettime(CLOCK_MONOTONIC, time);
+}
+static inline int mhkv_clock_realtime(struct timespec *_Nonnull time) {
+  return clock_gettime(CLOCK_REALTIME, time);
+}
+static inline int mhkv_condattr_set_monotonic(pthread_condattr_t *_Nonnull attributes) {
+  return pthread_condattr_setclock(attributes, CLOCK_MONOTONIC);
+}
+
+#endif
 
 #ifdef __cplusplus
 }

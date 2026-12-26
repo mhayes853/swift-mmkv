@@ -8,6 +8,8 @@ import CMHKVCrypto
   import Glibc
 #elseif canImport(Musl)
   import Musl
+#elseif canImport(WASILibc)
+  import WASILibc
 #endif
 
 /// Lets a store's operations through until the store is suspended or closed, and tells a

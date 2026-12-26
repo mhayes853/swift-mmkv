@@ -168,6 +168,32 @@ jobs:
             -scheme mhkv-Package \
             -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest'
 
+  build-wasm:
+    name: WebAssembly
+    runs-on: ubuntu-latest
+    container: swift:6.3.3
+    env:
+      SWIFT_SDK: swift-6.3.3-RELEASE_wasm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Swift SDK for WebAssembly
+        run: |
+          swift sdk install \
+            "https://download.swift.org/swift-6.3.3-release/wasm-sdk/swift-6.3.3-RELEASE/$SWIFT_SDK.artifactbundle.tar.gz" \
+            --checksum cabfa08b73bb8ac783927ecd15fa386e99d0c139c5f232445067bcf58379cae7
+
+      # A target at a time, because WebAssembly has no shared library for MHKVCDynamic to be.
+      - name: Build
+        run: |
+          swift build --swift-sdk "$SWIFT_SDK" --target MHKV
+          swift build --swift-sdk "$SWIFT_SDK" --target MHKVC
+
+      - name: Build without traits
+        run: |
+          swift build --swift-sdk "$SWIFT_SDK" --disable-default-traits --target MHKV
+          swift build --swift-sdk "$SWIFT_SDK" --disable-default-traits --target MHKVC
+
   build-android:
     name: Android (aarch64)
     runs-on: ubuntu-latest

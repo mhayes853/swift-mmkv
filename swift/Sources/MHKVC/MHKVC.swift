@@ -66,7 +66,9 @@ private func makeStrings(_ strings: UnsafePointer<CChar>?, _ size: Int) -> [Stri
 private func makeMode(_ mode: mhkv_mode) -> MMKVConfiguration.Mode? {
   switch mode {
   case MHKV_MODE_SINGLE_PROCESS: .singleProcess
-  case MHKV_MODE_MULTI_PROCESS: .multiProcess
+  #if !os(WASI)
+    case MHKV_MODE_MULTI_PROCESS: .multiProcess
+  #endif
   default: nil
   }
 }
