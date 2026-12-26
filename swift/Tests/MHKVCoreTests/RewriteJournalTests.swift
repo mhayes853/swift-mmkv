@@ -10,8 +10,9 @@ import Testing
   private static let keys = (0..<50).map { "key-\($0)" }
   private static let removed = Array(keys.prefix(25))
 
-  // Journal, directory, active sequence, data, metadata, then final sequence.
-  @Test(arguments: 1...6)
+  // Journal, directory where there is one to flush, active sequence, data, metadata, then final
+  // sequence.
+  @Test(arguments: 1...(flushesDirectories ? 6 : 5))
   func `A Failed Flush During Rekey Keeps The Old Key Usable`(failure: Int) throws {
     let root = temporaryDirectory()
     let calls = LockedValue(0)
@@ -29,14 +30,15 @@ import Testing
     let before = try readFile(atPath: "\(root)/store")
     #expect(store.rekey(key: [1, 2, 3], isAES256: false) == false)
     #expect(calls.get() == failure)
-    if failure <= 3 {
+    let dataFlush = flushesDirectories ? 4 : 3
+    if failure < dataFlush {
       #expect(try readFile(atPath: "\(root)/store") == before)
     }
     #expect(store.int32(forKey: "original") == 42)
     #expect(makeStore(root: root).int32(forKey: "original") == 42)
   }
 
-  @Test(arguments: [4, 5, 6])
+  @Test(.needsFileLocks, arguments: [4, 5, 6])
   func `A Peer Recovers An Interrupted Restore And Sees A Subsequent Restore`(failure: Int)
     throws
   {
@@ -273,7 +275,7 @@ import Testing
     #expect(store.int32(forKey: "expiring") == nil)
   }
 
-  @Test func `Another Process Restores A Rewrite That Stopped`() throws {
+  @Test(.needsFileLocks) func `Another Process Restores A Rewrite That Stopped`() throws {
     let rewrite = try Rewrite(isMultiProcess: true) { _ = $0.removeValues(forKeys: Self.removed) }
     let root = try rewrite.makeFiles(
       data: rewrite.before.data,

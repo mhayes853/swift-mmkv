@@ -139,7 +139,9 @@
       #expect($profile.loadError == nil)
     }
 
-    @Test func `Follows A Change Made Outside The Store Once It Is Noticed`() throws {
+    @Test(.needsFileLocks) func `Follows A Change Made Outside The Store Once It Is Noticed`()
+      throws
+    {
       let (other, store) = try makeLinkedStores(mode: .multiProcess)
       @Shared(.mmkv(keysUnder: "profile", store: store)) var profile = Profile()
 
@@ -149,7 +151,9 @@
       #expect(profile.name == "blob jr")
     }
 
-    @Test func `Keeps Its Value And Reports Errors While The Store Is Suspended`() throws {
+    @Test(.needsFileLocks) func `Keeps Its Value And Reports Errors While The Store Is Suspended`()
+      throws
+    {
       let store = try makeStore(id: "shared-keys-under-suspended", mode: .multiProcess)
       try store.encode(Profile(name: "blob jr"), intoKeysUnder: "profile")
       @Shared(.mmkv(keysUnder: "profile", store: store)) var profile = Profile()
@@ -164,7 +168,9 @@
       #expect($profile.loadError == nil)
     }
 
-    @Test func `Setting An Optional To Nil While Suspended Is A Save Error`() throws {
+    @Test(.needsFileLocks) func `Setting An Optional To Nil While Suspended Is A Save Error`()
+      throws
+    {
       let store = try makeStore(id: "shared-keys-under-suspended-nil", mode: .multiProcess)
       try store.encode(Profile(), intoKeysUnder: "profile")
       @Shared(.mmkv(keysUnder: "profile", store: store)) var profile: Profile?

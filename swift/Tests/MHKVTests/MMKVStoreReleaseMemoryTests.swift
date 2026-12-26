@@ -67,7 +67,7 @@ import Testing
     #expect(store.value(forKey: "username", as: String.self) == "blob jr")
   }
 
-  @Test func `Keeps The Values Of A Multi Process Store`() throws {
+  @Test(.needsFileLocks) func `Keeps The Values Of A Multi Process Store`() throws {
     let store = try makeStore(id: "release-memory-multi-process", mode: .multiProcess)
     store.set("blob", forKey: "username")
     let recorder = ChangeRecorder()
@@ -93,7 +93,7 @@ import Testing
     #expect(first.value(forKey: "username", as: String.self) == "blob jr")
   }
 
-  @Test func `Does Nothing To A Suspended Store`() throws {
+  @Test(.needsFileLocks) func `Does Nothing To A Suspended Store`() throws {
     let store = try makeStore(id: "release-memory-suspended", mode: .multiProcess)
     store.set("blob", forKey: "username")
     store.suspend()

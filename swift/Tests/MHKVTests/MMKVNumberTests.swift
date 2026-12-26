@@ -103,8 +103,8 @@ extension MMKVStore.DefaultedKey where Value == Int.MMKVNumber {
   @Test func `An Integer A Double Cannot Hold Is Not Stored`() throws {
     let store = try makeStore()
 
-    #expect(store.set(Int64.MMKVNumber(1 << 53), forKey: "exact"))
-    #expect(!store.set(Int64.MMKVNumber((1 << 53) + 1), forKey: "inexact"))
+    #expect(store.set(Int64.MMKVNumber(Int64(1) << 53), forKey: "exact"))
+    #expect(!store.set(Int64.MMKVNumber(Int64(1) << 53 + 1), forKey: "inexact"))
 
     #expect(store.value(forKey: "exact", as: Int64.MMKVNumber.self)?.value == 1 << 53)
     #expect(!store.contains("inexact"))

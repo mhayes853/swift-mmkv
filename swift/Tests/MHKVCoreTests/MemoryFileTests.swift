@@ -58,7 +58,9 @@ import Testing
     fileSystem.flock = { descriptor, operation in
       if operation == LOCK_EX | LOCK_NB {
         // The file was empty under the shared lock. Another opener grew it before we got it.
-        contents.withUnsafeBytes { _ = FileSystem.live.write(descriptor, $0.baseAddress!, $0.count) }
+        contents.withUnsafeBytes {
+          _ = FileSystem.live.write(descriptor, $0.baseAddress!, $0.count)
+        }
       }
       return FileSystem.live.flock(descriptor, operation)
     }
@@ -88,6 +90,7 @@ import Testing
     let path = temporaryFile()
     var file = MemoryFile(path: path, isReadOnly: false, isMayflyFD: true)
     file.memory!.storeBytes(of: 0xab, as: UInt8.self)
+    file.didChange(0..<1)
     #expect(file.truncate(to: pageSize * 2 + 10) == true)
     #expect(file.size == pageSize * 3)
     #expect(file.memory!.load(as: UInt8.self) == 0xab)
@@ -133,11 +136,12 @@ import Testing
     for (index, byte) in [UInt8](arrayLiteral: 4, 5, 6).enumerated() {
       file.memory!.storeBytes(of: byte, toByteOffset: index, as: UInt8.self)
     }
+    file.didChange(0..<3)
     #expect(file.msync(synchronously: true) == true)
     #expect(try readFile(atPath: path).prefix(3) == [4, 5, 6])
   }
 
-  @Test func `A Mayfly File Closes Its Descriptor Once Mapped`() throws {
+  @Test(.needsMappings) func `A Mayfly File Closes Its Descriptor Once Mapped`() throws {
     let spy = FileSystemSpy()
     let mayfly = MemoryFile(
       path: temporaryFile(),
@@ -171,6 +175,7 @@ import Testing
       fileSystem: spy.fileSystem
     )
     file.memory!.storeBytes(of: 0xcd, as: UInt8.self)
+    file.didChange(0..<1)
 
     spy.failFtruncate = true
     #expect(file.truncate(to: pageSize * 4) == false)
@@ -192,7 +197,7 @@ import Testing
 }
 
 @Suite struct FileLockTests {
-  @Test func `Nested Locks Upgrade And Downgrade`() throws {
+  @Test(.needsFileLocks) func `Nested Locks Upgrade And Downgrade`() throws {
     let path = temporaryFile()
     let ours = try openFile(path)
     let theirs = try openFile(path)
@@ -224,7 +229,7 @@ import Testing
     other.unlock(.exclusive)
   }
 
-  @Test func `Destroying Releases Everything`() throws {
+  @Test(.needsFileLocks) func `Destroying Releases Everything`() throws {
     let path = temporaryFile()
     let ours = try openFile(path)
     let theirs = try openFile(path)
@@ -246,7 +251,7 @@ import Testing
 @Suite struct ThreadLockTests {
   // Synchronous, so that the test stays on one thread: the lock belongs to the thread that took
   // it, and an async test can resume on another.
-  @Test func `Is Recursive On One Thread And Excludes Others`() {
+  @Test(.needsThreads) func `Is Recursive On One Thread And Excludes Others`() {
     let lock = ThreadLock()
     lock.lock()
     lock.lock()

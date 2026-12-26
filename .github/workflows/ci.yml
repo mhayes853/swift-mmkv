@@ -168,7 +168,7 @@ jobs:
             -scheme mhkv-Package \
             -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest'
 
-  build-wasm:
+  test-wasm:
     name: WebAssembly
     runs-on: ubuntu-latest
     container: swift:6.3.3
@@ -183,16 +183,31 @@ jobs:
             "https://download.swift.org/swift-6.3.3-release/wasm-sdk/swift-6.3.3-RELEASE/$SWIFT_SDK.artifactbundle.tar.gz" \
             --checksum cabfa08b73bb8ac783927ecd15fa386e99d0c139c5f232445067bcf58379cae7
 
-      # A target at a time, because WebAssembly has no shared library for MHKVCDynamic to be.
-      - name: Build
+      # The next step unpacks an xz archive.
+      - name: Install xz
         run: |
-          swift build --swift-sdk "$SWIFT_SDK" --target MHKV
-          swift build --swift-sdk "$SWIFT_SDK" --target MHKVC
+          apt-get update
+          apt-get install -y --no-install-recommends xz-utils
 
-      - name: Build without traits
+      - name: Install Wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+        with:
+          version: "47.0.3"
+
+      - name: Test
+        run: Scripts/test-wasm.sh "$SWIFT_SDK"
+
+      - name: Test without traits
+        run: Scripts/test-wasm.sh "$SWIFT_SDK" --disable-default-traits
+
+      # The definitions are for swift-sharing's dependencies. See the README.
+      - name: Test with every trait
         run: |
-          swift build --swift-sdk "$SWIFT_SDK" --disable-default-traits --target MHKV
-          swift build --swift-sdk "$SWIFT_SDK" --disable-default-traits --target MHKVC
+          Scripts/test-wasm.sh "$SWIFT_SDK" --traits Sharing,Foundation,Logging,UUIDV7,Tagged \
+            -Xcc -D_WASI_EMULATED_SIGNAL -Xcc -D_WASI_EMULATED_MMAN
+
+      - name: Check WebAssembly and Linux read each other's stores
+        run: Scripts/test-wasm-interop.sh "$SWIFT_SDK"
 
   build-android:
     name: Android (aarch64)

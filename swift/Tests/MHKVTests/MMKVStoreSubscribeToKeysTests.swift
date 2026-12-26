@@ -89,7 +89,7 @@ private func row<each Value>(_ values: repeat (each Value)?) -> [String] {
     subscription.cancel()
   }
 
-  @Test func `Runs For An External Change`() throws {
+  @Test(.needsFileLocks) func `Runs For An External Change`() throws {
     let (first, second) = try makeLinkedStores(mode: .multiProcess)
     first.set("initial", forKey: "a")
     _ = second.value(forKey: "a", as: String.self)
@@ -255,7 +255,7 @@ private func row<each Value>(_ values: repeat (each Value)?) -> [String] {
     subscription.cancel()
   }
 
-  @Test func `Typed Keys Run For An External Change`() throws {
+  @Test(.needsFileLocks) func `Typed Keys Run For An External Change`() throws {
     let (first, second) = try makeLinkedStores(mode: .multiProcess)
     first.set("blob", for: .username)
     _ = second.value(for: .username)

@@ -25,30 +25,32 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: dataPath + ".crc"))
   }
 
-  // Synchronous, with the removal on a thread of its own: removing holds the registry's lock
-  // while it waits for the file lock, as the C++ core does, which would starve Swift
-  // concurrency's threads.
-  @Test func `Removal Waits For Another Holder Of The File Lock`() throws {
-    let root = try makeFiles(.both, id: "locked")
-    let metaPath = StorePaths(id: "locked", root: StorePaths.normalizedRoot(root)).meta
-    let descriptor = open(metaPath, O_RDONLY)
-    defer { close(descriptor) }
-    let otherLock = FileLock(descriptor: descriptor)
-    otherLock.lock(.shared)
-    let done = DispatchSemaphore(value: 0)
-    let removed = LockedValue(false)
-    Thread {
-      removed.set(StoreStorage.remove(id: "locked", rootDirectory: root))
-      done.signal()
+  #if !os(WASI)
+    // Synchronous, with the removal on a thread of its own: removing holds the registry's lock
+    // while it waits for the file lock, as the C++ core does, which would starve Swift
+    // concurrency's threads.
+    @Test func `Removal Waits For Another Holder Of The File Lock`() throws {
+      let root = try makeFiles(.both, id: "locked")
+      let metaPath = StorePaths(id: "locked", root: StorePaths.normalizedRoot(root)).meta
+      let descriptor = open(metaPath, O_RDONLY)
+      defer { close(descriptor) }
+      let otherLock = FileLock(descriptor: descriptor)
+      otherLock.lock(.shared)
+      let done = DispatchSemaphore(value: 0)
+      let removed = LockedValue(false)
+      Thread {
+        removed.set(StoreStorage.remove(id: "locked", rootDirectory: root))
+        done.signal()
+      }
+      .start()
+      #expect(done.wait(timeout: .now() + .milliseconds(300)) == .timedOut)
+      #expect(FileManager.default.fileExists(atPath: metaPath))
+      otherLock.unlock(.shared)
+      done.wait()
+      #expect(removed.get())
+      #expect(!FileManager.default.fileExists(atPath: metaPath))
     }
-    .start()
-    #expect(done.wait(timeout: .now() + .milliseconds(300)) == .timedOut)
-    #expect(FileManager.default.fileExists(atPath: metaPath))
-    otherLock.unlock(.shared)
-    done.wait()
-    #expect(removed.get())
-    #expect(!FileManager.default.fileExists(atPath: metaPath))
-  }
+  #endif
 
   private func makeFiles(_ files: Files, id: String) throws -> String {
     let root = temporaryDirectory()

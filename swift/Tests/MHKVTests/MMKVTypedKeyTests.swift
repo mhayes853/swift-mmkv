@@ -183,7 +183,7 @@ extension MMKVStore.DefaultedKey where Value == String {
     #expect(await iterator.next() == "system")
   }
 
-  @Test func `Produces Nothing While The Store Is Suspended`() async throws {
+  @Test(.needsFileLocks) func `Produces Nothing While The Store Is Suspended`() async throws {
     let store = try makeStore(mode: .multiProcess)
     store[.theme] = "dark"
     store.suspend()

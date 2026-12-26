@@ -54,6 +54,15 @@ struct StoreFiles {
     try littleEndianUInt32(self.data(), at: 0)
   }
 
+  /// WASI files have no permissions, so there this does nothing.
+  func setPermissions(_ permissions: Int) throws {
+    #if !os(WASI)
+      for path in [self.dataPath, self.metadataPath] {
+        try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: path)
+      }
+    #endif
+  }
+
   /// Whether the files pass the integrity check MMKV makes before loading them, as upstream's
   /// `MMKV::isFileValid` does it: the metadata is complete, the data file holds the size the
   /// metadata records, and the CRC32 of that much data matches the metadata's digest.

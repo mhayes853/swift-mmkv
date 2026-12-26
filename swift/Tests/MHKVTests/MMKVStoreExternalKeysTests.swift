@@ -3,7 +3,7 @@ import MHKV
 import Testing
 
 /// Telling which keys another process changed. The linked stores stand in for two processes.
-@Suite
+@Suite(.needsFileLocks)
 struct MMKVStoreExternalKeysTests {
   /// A pair of linked stores, the second subscribed to, with both loaded.
   private func observedPair(

@@ -10,7 +10,9 @@ import Testing
 /// from `makeLinkedStores(mode:)`: each opens the files itself, so their `flock`s exclude each
 /// other as two processes' would. The real two-process test needs a helper executable.
 @Suite struct UpstreamInterProcessLockTests {
-  @Test func `Readers Wait For Another Instance's Exclusive Lock`() throws {
+  @Test(.needsFileLocks, .needsThreads) func `Readers Wait For Another Instance's Exclusive Lock`()
+    throws
+  {
     // Upstream: TestInterProcessLock.cpp threadTest, demo.cpp testInterProcessLock
     let (first, second) = try makeLinkedStores(mode: .multiProcess)
     first.set("value", forKey: "key")

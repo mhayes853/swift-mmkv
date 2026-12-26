@@ -40,7 +40,7 @@ import Testing
     store.state.withLock { $0.pendingCompaction?.earliest = MonotonicInstant(nanoseconds: 0) }
   }
 
-  @Test func `Only Writable Single Process Stores Opt In`() throws {
+  @Test(.needsFileLocks) func `Only Writable Single Process Stores Opt In`() throws {
     var configuration = MMKVConfiguration.temporary()
     #expect(configuration.compaction == .onDemand)
     #expect(MMKVConfiguration.Compaction.opportunistic == .opportunistic(after: .milliseconds(500)))
@@ -62,7 +62,7 @@ import Testing
     #expect(shared.state.withLock { $0.pendingCompaction == nil })
   }
 
-  @Test(arguments: [false, true])
+  @Test(.needsThreads, arguments: [false, true])
   func `The Worker Preserves Capacity And Values Across Reopen`(encrypted: Bool) throws {
     var configuration = MMKVConfiguration.temporary()
     configuration.compaction = .opportunistic(after: .milliseconds(10))
@@ -72,7 +72,7 @@ import Testing
     let limit = ContinuousClock.now + .seconds(5)
     // Observe the worker without issuing a read that would start the idle interval over.
     while store.state.withLock({ $0.actualSize > pageSize / 2 }) && ContinuousClock.now < limit {
-      Thread.sleep(forTimeInterval: 0.005)
+      usleep(5_000)
     }
     #expect(store.dataSize < pageSize / 2)
     #expect(store.totalSize == pageSize)
@@ -85,7 +85,7 @@ import Testing
     #expect(reopened.int32(forKey: "another") == 42)
   }
 
-  @Test func `Reads And A Busy Store Defer Compaction`() {
+  @Test(.needsThreads) func `Reads And A Busy Store Defer Compaction`() {
     let store = makeStore()
     fill(store)
     makeDue(store)

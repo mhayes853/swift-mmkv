@@ -109,7 +109,7 @@ import Testing
     }
   }
 
-  @Test func `A Store Can Be Opened Again With Another Mode`() throws {
+  @Test(.needsFileLocks) func `A Store Can Be Opened Again With Another Mode`() throws {
     let rootDirectory = temporaryRootDirectory()
     let store = try makeStore(id: "settings", rootDirectory: rootDirectory)
     store.set("dark", forKey: "theme")
@@ -185,7 +185,7 @@ import Testing
     #expect(result == nil)
   }
 
-  @Test func `A Suspended Store Can Be Closed`() throws {
+  @Test(.needsFileLocks) func `A Suspended Store Can Be Closed`() throws {
     let rootDirectory = temporaryRootDirectory()
     let store = try makeStore(id: "shared", rootDirectory: rootDirectory, mode: .multiProcess)
     store.set("value", forKey: "key")
@@ -204,7 +204,9 @@ import Testing
     #expect(reopened.value(forKey: "key", as: String.self) == "value")
   }
 
-  @Test func `Closing Waits For An Operation Under Way On Another Thread`() async throws {
+  @Test(.needsThreads) func `Closing Waits For An Operation Under Way On Another Thread`()
+    async throws
+  {
     let rootDirectory = temporaryRootDirectory()
     let store = try makeStore(id: "settings", rootDirectory: rootDirectory)
     let events = ValueRecorder<String>()
@@ -266,7 +268,8 @@ import Testing
     #expect(store.isClosed)
   }
 
-  @Test func `Closing Inside An Exclusive Lock Does Not Wait For A Thread That Wants The Lock`()
+  @Test(.needsThreads)
+  func `Closing Inside An Exclusive Lock Does Not Wait For A Thread That Wants The Lock`()
     throws
   {
     let rootDirectory = temporaryRootDirectory()
@@ -285,7 +288,8 @@ import Testing
     #expect(try MMKVDirectory(path: rootDirectory).removeStore(id: "settings"))
   }
 
-  @Test func `Closing While Reading Bytes Does Not Wait For A Thread That Wants The Lock`() throws {
+  @Test(.needsThreads)
+  func `Closing While Reading Bytes Does Not Wait For A Thread That Wants The Lock`() throws {
     let rootDirectory = temporaryRootDirectory()
     let store = try makeStore(id: "settings", rootDirectory: rootDirectory)
     store.set("blob", forKey: "username")

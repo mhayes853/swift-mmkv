@@ -109,7 +109,7 @@ import Testing
     #expect(store.keys == ["kept"])
   }
 
-  @Test func `A Throwing Predicate Removes Nothing And Releases The Lock`() throws {
+  @Test(.needsThreads) func `A Throwing Predicate Removes Nothing And Releases The Lock`() throws {
     struct Failure: Error, Equatable {}
     let store = try makeStore()
     store.set(1.0, forKey: "a")

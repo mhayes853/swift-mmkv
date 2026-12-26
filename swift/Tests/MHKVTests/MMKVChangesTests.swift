@@ -52,7 +52,7 @@ import Testing
     #expect(batch.value(forKey: "count", as: Double.self) == 2)
   }
 
-  @Test func `Produces External Changes`() async throws {
+  @Test(.needsFileLocks) func `Produces External Changes`() async throws {
     let (first, second) = try makeLinkedStores(mode: .multiProcess)
     first.set("initial", forKey: "a")
     _ = second.value(forKey: "a", as: String.self)
@@ -68,7 +68,9 @@ import Testing
     #expect(batch.isExternal)
   }
 
-  @Test func `Produces Waiting Local And External Changes As A Batch Of Each`() async throws {
+  @Test(.needsFileLocks) func `Produces Waiting Local And External Changes As A Batch Of Each`()
+    async throws
+  {
     let (first, second) = try makeLinkedStores(mode: .multiProcess)
     var batches = second.changes.makeAsyncIterator()
 
@@ -82,7 +84,7 @@ import Testing
     #expect(await batches.next()?.changes == externalChange("a"))
   }
 
-  @Test
+  @Test(.needsFileLocks)
   func `A Waiting Whole-Store Change Takes The Place Of Waiting External Keys`() async throws {
     let (first, second) = try makeLinkedStores(mode: .multiProcess)
     _ = second.count

@@ -3,7 +3,7 @@ import MHKV
 import Testing
 
 @Suite struct MMKVStoreAccessTests {
-  @Test(arguments: [MMKVConfiguration.Mode.singleProcess, .multiProcess], [false, true])
+  @Test(arguments: MMKVConfiguration.Mode.available, [false, true])
   func `Handles Must Agree On Read Only Access Until Close`(
     mode: MMKVConfiguration.Mode,
     isReadOnly: Bool

@@ -19,7 +19,7 @@ func temporaryRootDirectory() -> String {
 func makeStore(
   id: MMKVStore.ID = .default,
   rootDirectory: String = temporaryRootDirectory(),
-  mode: MMKVConfiguration.Mode = .singleProcess,
+  mode: StoreMode = .singleProcess,
   isReadOnly: Bool = false,
   encryption: MMKVConfiguration.Encryption? = nil,
   expectedCapacity: Int = 0,
@@ -31,7 +31,7 @@ func makeStore(
   let configuration = MMKVConfiguration(
     id: id,
     directory: MMKVDirectory(path: rootDirectory),
-    mode: mode,
+    mode: try mode.configured(),
     isReadOnly: isReadOnly,
     encryption: encryption,
     expectedCapacity: expectedCapacity,
@@ -50,7 +50,7 @@ func makeStore(
 ///
 /// The identifiers are unique to the call.
 func makeLinkedStores(
-  mode: MMKVConfiguration.Mode,
+  mode: StoreMode,
   encryption: MMKVConfiguration.Encryption? = nil,
   externalChanges: MMKVConfiguration.ExternalChanges = .manual,
   secondExternalChanges: MMKVConfiguration.ExternalChanges? = nil
