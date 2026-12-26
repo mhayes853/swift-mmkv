@@ -1,6 +1,6 @@
 import type { WritableAtom } from 'jotai/vanilla';
 import { createJSONStorage, type RESET } from 'jotai/vanilla/utils';
-import type { MMKVStore } from 'mhkv-core';
+import { Key, type MMKVStore } from 'mhkv-core';
 
 declare const mmkvStorage: unique symbol;
 
@@ -33,14 +33,18 @@ declare module 'jotai/vanilla/utils' {
  * atoms. Use atomWithMMKV for boolean write results and locked functional updates.
  */
 export function createMMKVStorage(store: MMKVStore): MMKVStorage {
-  const listeners = new Map<string, Set<() => void>>();
+  type Listener = (value: string | null) => void;
+  const listeners = new Map<string, Set<Listener>>();
   const getItem = (key: string) => store.getString(key) ?? null;
 
   function rejected(operation: string, key: string): void {
     const message = `MMKV rejected ${operation} for key ${JSON.stringify(key)}`;
     store.log.write('warning', 'mhkv-jotai', message, operation);
     // atomWithStorage already published the optimistic value. No change batch will arrive.
-    for (const refresh of listeners.get(key) ?? []) refresh();
+    const group = listeners.get(key);
+    if (!group) return;
+    const stored = getItem(key);
+    for (const notify of group) notify(stored);
   }
 
   return createJSONStorage<unknown>(() => ({
@@ -53,17 +57,14 @@ export function createMMKVStorage(store: MMKVStore): MMKVStorage {
       const result = store.withExclusiveLock(() => !store.contains(key) || store.remove(key));
       if (!result.locked || !result.value) rejected('removeItem', key);
     },
-    subscribe(key: string, callback: (value: string | null) => void) {
-      const refresh = () => callback(getItem(key));
-      const sub = store.isClosed ? undefined : store.subscribeKey(key, refresh);
-      const group = listeners.get(key) ?? new Set<() => void>();
-      group.add(refresh);
+    subscribe(key: string, callback: Listener) {
+      const sub = store.subscribeValue(Key.string(key), (value) => callback(value ?? null));
+      const group = listeners.get(key) ?? new Set<Listener>();
+      group.add(callback);
       listeners.set(key, group);
-      refresh();
       return () => {
-        sub?.cancel();
-        group.delete(refresh);
-        if (group.size === 0 && listeners.get(key) === group) listeners.delete(key);
+        sub.cancel();
+        if (group.delete(callback) && group.size === 0) listeners.delete(key);
       };
     },
   })) as MMKVStorage;

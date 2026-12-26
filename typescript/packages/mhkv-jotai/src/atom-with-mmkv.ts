@@ -1,8 +1,8 @@
 import { atom, type WritableAtom } from 'jotai/vanilla';
 import { RESET } from 'jotai/vanilla/utils';
 import type { KeyValue, MMKVKey, MMKVStore, WriteOptions } from 'mhkv-core';
-import { KEY_READ } from 'mhkv-core/keys';
-import { read, revisionAtom, type WithResult } from './observation.js';
+import { readKey } from 'mhkv-core/keys';
+import { reader, revisionAtom, type WithResult } from './observation.js';
 
 type WriteValue<K> = K extends MMKVKey<infer T> ? T | typeof RESET : never;
 type Update<K> = WriteValue<K> | ((current: KeyValue<K>) => WriteValue<K>);
@@ -29,20 +29,21 @@ export function atomWithMMKV(
   store: MMKVStore,
   { errors = 'throw' }: { errors?: 'throw' | 'result' } = {},
 ) {
+  const read = reader(errors);
   const revision = revisionAtom(store, (refresh) => store.subscribeKey(key, refresh));
 
   function write(update: unknown, options?: WriteOptions): boolean {
     const apply = (value: unknown) => value === RESET ? store.remove(key) : store.set(key, value, options);
     if (typeof update !== 'function') return apply(update);
     // Keep the result of remove even when an updater returns RESET.
-    const result = store.withExclusiveLock(() => apply(update(key[KEY_READ](store))));
+    const result = store.withExclusiveLock(() => apply(update(readKey(key, store))));
     return result.locked && result.value;
   }
 
   return atom(
     (get) => {
       get(revision);
-      return read(key, errors, store);
+      return read(key, store);
     },
     (get, set, update: unknown, options?: WriteOptions) => {
       const before = get(revision);

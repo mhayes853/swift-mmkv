@@ -1,5 +1,5 @@
 import { Effect, Option, Result, Stream } from 'effect';
-import type { CoreSnapshot, MMKVKey, MMKVStore, SnapshotKeys } from 'mhkv-core';
+import type { CoreSnapshot, KeyResult, MMKVKey, MMKVStore, SnapshotKeys } from 'mhkv-core';
 import { codingError, LockUnavailable, type CodingFailure } from './errors.js';
 
 /** The result of reading a key, including its default or the possibility of no value. */
@@ -32,6 +32,12 @@ export function present(key: MMKVKey<any>, value: unknown): unknown {
   return key.hasDefault ? value : Option.fromUndefinedOr(value);
 }
 
+export function presentResult<K extends MMKVKey<any>>(key: K, result: KeyResult<unknown>) {
+  return result.ok
+    ? Result.succeed(present(key, result.value) as ReadValue<K>)
+    : Result.fail(codingError(result.error) as CodingFailure<K['isCoded']>);
+}
+
 function presentSnapshot<K extends SnapshotKeys>(keys: K, values: CoreSnapshot<K>): Snapshot<K> {
   return Object.fromEntries(
     Object.entries(keys).map(([name, key]) => [name, present(key, values[name])]),
@@ -43,9 +49,7 @@ export function observations(store: MMKVStore): Observations {
     valueResults<K extends MMKVKey<any>>(key: K) {
       return Stream.map(
         Stream.orDie(Stream.fromAsyncIterable(store.valueResults(key), (error) => error)),
-        (result) => result.ok
-          ? Result.succeed(present(key, result.value) as ReadValue<K>)
-          : Result.fail(codingError(result.error) as CodingFailure<K['isCoded']>),
+        (result) => presentResult(key, result),
       );
     },
     snapshot<K extends SnapshotKeys>(keys: K) {

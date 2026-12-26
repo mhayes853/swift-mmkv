@@ -1,7 +1,7 @@
 import { createChangeBatch, narrowChangeBatch, type ChangeBatch } from './changes/batch.js';
 import { createChangesAsyncIterable } from './changes/queue.js';
 import { createSubscription, DISPOSE, type ChangesOptions, type Subscription } from './changes/subscription.js';
-import { latestValues, readResult } from './changes/values.js';
+import { latestValues, readKey, readKeyResult } from './changes/values.js';
 import {
   readSnapshot,
   subscribeSnapshot,
@@ -9,6 +9,7 @@ import {
   type KeyValue,
   type SnapshotKeys,
 } from './snapshot.js';
+import { KeyCodingError } from './coding.js';
 import { resolveDirectoryPath, type MMKVDirectory } from './directory.js';
 import { MMKVError, throwIfNotOk } from './errors.js';
 import { encodeExpiry } from './expiry.js';
@@ -466,28 +467,16 @@ export class MMKVStore implements Iterable<string>, Disposable {
     key: MMKVKey<T, false, true>,
     listener: (result: KeyResult<T | undefined>) => void,
   ): Subscription;
-  subscribeValue<T>(
-    key: MMKVKey<T, boolean, boolean>,
-    listener:
-      | ((value: T) => void)
-      | ((value: T | undefined) => void)
-      | ((result: KeyResult<T>) => void)
-      | ((result: KeyResult<T | undefined>) => void),
-  ): Subscription {
-    const emit = (): void => {
-      if (key.isCoded) {
-        try {
-          (listener as (r: KeyResult<T | undefined>) => void)({ ok: true, value: key[KEY_READ](this) });
-        } catch (error) {
-          (listener as (r: KeyResult<T | undefined>) => void)({ ok: false, error });
-        }
-      } else {
-        (listener as (v: T | undefined) => void)(key[KEY_READ](this));
-      }
-    };
+  subscribeValue(key: MMKVKey<any>, listener: (value: any) => void): Subscription {
+    const emit = () => listener(key.isCoded ? readKeyResult(key, this) : readKey(key, this));
     const sub = this.subscribeKey(key, emit);
-    emit();
-    return sub;
+    try {
+      emit();
+      return sub;
+    } catch (error) {
+      sub.cancel();
+      throw error;
+    }
   }
 
   /** react-native-mmkv compatibility: fires once per changed key in each batch. */
@@ -540,7 +529,12 @@ export class MMKVStore implements Iterable<string>, Disposable {
     return latestValues(
       this,
       (listener) => this.subscribeKey(key, listener),
-      () => ({ locked: true, value: readResult(this, key) }),
+      () => {
+        const result = readKeyResult(key, this);
+        // Streams recover from coding errors only. Backend failures end the stream.
+        if (!result.ok && !(result.error instanceof KeyCodingError)) throw result.error;
+        return { locked: true, value: result };
+      },
       options,
     );
   }

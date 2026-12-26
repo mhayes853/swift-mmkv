@@ -1,19 +1,14 @@
 import { atom, type PrimitiveAtom } from 'jotai/vanilla';
 import type { KeyResult, KeyValue, MMKVKey, MMKVStore, Subscription } from 'mhkv-core';
-import { KEY_READ } from 'mhkv-core/keys';
+import { readKey, readKeyResult } from 'mhkv-core/keys';
 
 export type WithResult<K extends MMKVKey<any>> = K extends MMKVKey<any, boolean, infer C>
   ? C extends false ? KeyValue<K> : KeyResult<KeyValue<K>>
   : never;
 
-export function read(key: MMKVKey<any>, errors: 'throw' | 'result', store?: MMKVStore): unknown {
-  const current = () => store ? key[KEY_READ](store) : key.defaultValue;
-  if (errors === 'throw' || !key.isCoded) return current();
-  try {
-    return { ok: true, value: current() };
-  } catch (error) {
-    return { ok: false, error };
-  }
+export function reader(errors: 'throw' | 'result') {
+  return (key: MMKVKey<any>, store?: MMKVStore): unknown =>
+    errors === 'result' && key.isCoded ? readKeyResult(key, store) : readKey(key, store);
 }
 
 // Keep the value in a derived atom so read errors reach the reader, never the native callback.

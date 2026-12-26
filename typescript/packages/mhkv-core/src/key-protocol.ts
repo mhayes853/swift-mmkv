@@ -14,4 +14,5 @@ export {
 } from './keys.js';
 export { coding } from './coding.js';
 export { stringifyJson } from './json.js';
-export { readSnapshot, subscribeSnapshot } from './snapshot.js';
+export { readKey, readKeyResult } from './changes/values.js';
+export { readSnapshot, snapshotSource, subscribeSnapshot } from './snapshot.js';

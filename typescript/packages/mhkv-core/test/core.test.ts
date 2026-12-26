@@ -953,6 +953,18 @@ test('update() accepts literals in what the updater returns, and rejects other t
   assert.equal(typeof generic, 'function');
 });
 
+test('a throwing initial listener is detached and never retried as a decode failure', () => {
+  using store = createMHKV(createMockRaw()).openTemporary();
+  const key = Key.json<number>('count');
+  let calls = 0;
+  assert.throws(() => store.subscribeValue(key, () => {
+    calls++;
+    throw new Error('listener failed');
+  }), /listener failed/);
+  store.set(key, 3);
+  assert.equal(calls, 1);
+});
+
 test('snapshots select named values under one lock and coalesce pending reads', async () => {
   const store = createMHKV(createMockRaw()).openTemporary();
   const keys = { name: Key.string('user.name'), score: Key.double('score', { default: 0 }) };

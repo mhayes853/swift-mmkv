@@ -1,7 +1,7 @@
 import { atom, type Atom } from 'jotai/vanilla';
 import type { CoreSnapshot, MMKVStore, SnapshotKeys } from 'mhkv-core';
-import { readSnapshot, subscribeSnapshot } from 'mhkv-core/keys';
-import { read, revisionAtom, type WithResult } from './observation.js';
+import { snapshotSource } from 'mhkv-core/keys';
+import { reader, revisionAtom, type WithResult } from './observation.js';
 
 /** Read a selection under one lock and subscribe once per mounted Jotai store. */
 export function atomWithMMKVSnapshot<K extends SnapshotKeys>(
@@ -20,15 +20,10 @@ export function atomWithMMKVSnapshot(
   store: MMKVStore,
   { errors = 'throw' }: { errors?: 'throw' | 'result' } = {},
 ) {
-  const selection = { ...keys };
-  const revision = revisionAtom(store, (refresh) => subscribeSnapshot(store, selection, refresh));
+  const source = snapshotSource(store, keys, reader(errors));
+  const revision = revisionAtom(store, source.subscribe);
   return atom((get) => {
     get(revision);
-    const result = readSnapshot(store, selection, (key) => read(key, errors, store));
-    if (result.locked) return result.value;
-    // Closed and suspended stores read as missing, including any key defaults.
-    return Object.fromEntries(
-      Object.entries(selection).map(([name, key]) => [name, read(key, errors)]),
-    );
+    return source.read();
   });
 }
