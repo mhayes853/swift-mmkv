@@ -36,8 +36,10 @@ creation with `getOnInit: true`. Use JSON-compatible values and keep each key's
 type consistent across readers. Parsing JSON does not validate its shape.
 
 `atomWithStorage` updates its cache before calling storage. When MMKV rejects a
-write or removal, the adapter warns via `console.warn` with the operation and key,
-omits the value, and refreshes mounted atoms from MMKV. An unmounted atom may
+write or removal, the adapter refreshes mounted atoms from MMKV and logs a warning
+with the operation and key, omitting the value. The backend's `log.minimumLevel`
+and `log.setHandler` apply. Warnings go to `console.warn` by default.
+An unmounted atom may
 retain the attempted value until mounted. Functional updates use Jotai's cached
 value. For a write result or an atomic update, use a typed atom.
 

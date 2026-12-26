@@ -12,6 +12,7 @@ import {
 import { resolveDirectoryPath, type MMKVDirectory } from './directory.js';
 import { MMKVError, throwIfNotOk } from './errors.js';
 import { encodeExpiry } from './expiry.js';
+import { logControllerFor, type MMKVLogController } from './logging.js';
 import {
   decodeJson,
   encodeJson,
@@ -127,6 +128,11 @@ export class MMKVStore implements Iterable<string>, Disposable {
   /** @internal */
   get _rawHandle(): StoreHandle {
     return this.#handle;
+  }
+
+  /** The same logging configuration and destination as the backend that opened the store. */
+  get log(): MMKVLogController {
+    return logControllerFor(this.#raw);
   }
 
   get isEncrypted(): boolean {

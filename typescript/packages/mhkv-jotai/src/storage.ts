@@ -37,7 +37,8 @@ export function createMMKVStorage(store: MMKVStore): MMKVStorage {
   const getItem = (key: string) => store.getString(key) ?? null;
 
   function rejected(operation: string, key: string): void {
-    console.warn(`[mhkv-jotai] MMKV rejected ${operation} for key ${JSON.stringify(key)}`);
+    const message = `MMKV rejected ${operation} for key ${JSON.stringify(key)}`;
+    store.log.write('warning', 'mhkv-jotai', message, operation);
     // atomWithStorage already published the optimistic value. No change batch will arrive.
     for (const refresh of listeners.get(key) ?? []) refresh();
   }

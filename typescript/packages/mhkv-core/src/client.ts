@@ -4,7 +4,7 @@ import { MMKVError, throwIfNotOk } from './errors.js';
 import { encodeExpiry, type Expiry } from './expiry.js';
 import {
   createIntegrityFailureSubscriber,
-  createLogController,
+  logControllerFor,
   type IntegrityFailure,
   type MMKVLogController,
 } from './logging.js';
@@ -281,7 +281,7 @@ export function createMHKV(
     existsMMKV: (id, path) => directory(resolveDefaultDir(path)).containsStore(id),
     deleteMMKV: (id, path) => directory(resolveDefaultDir(path)).removeStore(id),
     directory,
-    log: createLogController(raw),
+    log: logControllerFor(raw),
     subscribeToIntegrityFailures: createIntegrityFailureSubscriber(raw),
   };
 }
