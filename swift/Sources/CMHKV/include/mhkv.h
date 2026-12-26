@@ -194,6 +194,9 @@ typedef int32_t mhkv_mode;
 #define MHKV_MODE_SINGLE_PROCESS 0
 /// Another process, or another copy of MMKV in this process, may have the store's files
 /// open. Every operation takes a file lock and picks up the other side's changes.
+///
+/// WebAssembly has no file locks, so `mhkv_store_open` returns `MHKV_INVALID_ARGUMENT` for this
+/// mode there.
 #define MHKV_MODE_MULTI_PROCESS 1
 
 /// The cipher a store's contents are encrypted with.

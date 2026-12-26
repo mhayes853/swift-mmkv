@@ -154,7 +154,25 @@ extension MMKVConfiguration {
     ///
     /// An app that links react-native-mmkv has a second copy of MMKV in its process, so a store
     /// shared with JavaScript needs this mode here and `mode: 'multi-process'` there.
+    ///
+    /// This is unavailable on WebAssembly, because WASI has no file locks.
+    #if os(WASI)
+      @available(
+        *,
+        unavailable,
+        message:
+          "WASI has no file locks, so a store cannot be shared between processes. Use '.singleProcess'."
+      )
+    #endif
     case multiProcess
+
+    var isMultiProcess: Bool {
+      #if os(WASI)
+        false
+      #else
+        self == .multiProcess
+      #endif
+    }
   }
 
   /// How the store grows when a write runs out of room. The first open selects the policy.
@@ -200,6 +218,9 @@ extension MMKVConfiguration {
     /// Reads and writes arriving during a rewrite wait for it to finish. This can move
     /// stalls out of a burst at the cost of more disk writes. Read-only and multi-process
     /// stores ignore this option. Intervals shorter than 1 ms are clamped to 1 ms.
+    ///
+    /// The checks run on a background thread. Where there are no threads, as in most WebAssembly
+    /// hosts, the store compacts on demand alone.
     public static func opportunistic(after idleInterval: Duration) -> Self {
       Self(idleInterval: max(idleInterval, .milliseconds(1)))
     }
